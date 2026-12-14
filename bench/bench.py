@@ -33,6 +33,21 @@ MET = os.path.join(ROOT, "bench", "metrics")
 
 BELOW_NORMAL = 0x00004000
 
+# 长任务防护：这台机器满核跑 x265 有掉电风险，允许用环境变量压住负载
+#   BENCH_THREADS  每个编码任务的线程/线程池数，0 = 不限（默认）
+#   BENCH_PAUSE    每个样本之间的空档秒数，默认 0
+THREADS = int(os.environ.get("BENCH_THREADS", "0") or 0)
+PAUSE = float(os.environ.get("BENCH_PAUSE", "0") or 0)
+
+
+def limit_threads(vargs, n):
+    """x265 用 pools 限线程池，x264/AMF 用 -threads；n=0 表示不动。"""
+    if not n:
+        return list(vargs)
+    if "libx265" in vargs:
+        return list(vargs) + ["-x265-params", f"pools={n}"]
+    return list(vargs) + ["-threads", str(n)]
+
 AUDIO = ["-c:a", "aac", "-b:a", "128k"]   # 用内置 aac：libfdk_aac 属 non-free，多数发行版 ffmpeg 没有
 BASE = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-movflags", "+faststart"]
 
@@ -155,8 +170,10 @@ def main():
               f"{info['bitrate']/1e6:.1f} Mbps ===", flush=True)
         for name, vargs in cases:
             dst = os.path.join(OUT, f"{kind}_{name}.mp4")
-            cmd = [enc, "-hide_banner", "-y", "-i", src] + BASE + vargs + AUDIO + [dst]
+            cmd = [enc, "-hide_banner", "-y", "-i", src] + BASE + limit_threads(vargs, THREADS) + AUDIO + [dst]
             p, dt = run(cmd)
+            if PAUSE:
+                time.sleep(PAUSE)
             if p.returncode != 0 or not os.path.exists(dst):
                 print(f"  [FAIL] {name}: {p.stderr[-400:]}", flush=True)
                 continue

@@ -79,7 +79,8 @@ def scan_binary(path):
     """exe 里的字符串可能是 UTF-8，也可能是 UTF-16（Windows 资源段）。
     宽字符的特征是「一半字节是 0」，所以看另一种奇偶位的零占比来判断，
     而不是要求整份文件都是 0——真实的 exe 两种混着放。"""
-    data = open(path, "rb").read()
+    with open(path, "rb") as fh:
+        data = fh.read()
     views = [("u8", data)]
     if b"\x00" in data and len(data) > 64:
         odd, even = data[1::2], data[0::2]

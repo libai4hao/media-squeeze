@@ -22,7 +22,7 @@ except Exception:
     HAS_DND = False
 
 APP_NAME = "轻压 MediaSqueeze"
-VERSION = "1.2"
+VERSION = "1.3"
 
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".flv",
              ".webm", ".m4v", ".mpg", ".mpeg", ".mts", ".rmvb"}
@@ -65,8 +65,16 @@ DEFAULT_CFG = {
     "preset": "movie", "quality": 58, "outmode": "same", "outdir": "",
     "lowload": True, "threads": 8, "resolution": "原始", "subs": False,
     "image_fmt": "webp", "audio_fmt": "opus", "video_abitrate": 160, "overwrite": False,
-    "tonemap": True,
+    "tonemap": True, "tonemap_curve": "hable", "tonemap_npl": 100,
 }
+
+# 音轨码率的安全区间：界面下拉是 96~256，CLI 传进来的值也要守住，
+# 别让 999 这种数直接落到 -b:a 上（AAC 会被 ffmpeg 自己截断，但没人知道到底压成了多少）
+AUDIO_BITRATE_RANGE = (32, 512)
+
+# HDR→SDR 可选曲线。hable 压得最狠、暗部保留好；mobius 更线性、适合亮度跨度小的片子；
+# reinhard 最保守；clip 直接切、最省算力但会硬切高光
+TONEMAP_CURVES = ("hable", "mobius", "reinhard", "clip")
 
 # ---------------------------------------------------------------- presets
 PRESETS = {
@@ -132,7 +140,8 @@ def probe(path):
     if not FFPROBE:
         return {}
     cmd = [FFPROBE, "-v", "error", "-show_entries",
-           "format=duration,size:stream=codec_type,codec_name,width,height,bit_rate,pix_fmt,color_transfer,color_primaries",
+           "format=duration,size:stream=codec_type,codec_name,width,height,bit_rate,pix_fmt,"
+           "color_transfer,color_primaries,max_content_light_level",
            "-of", "json", path]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
@@ -149,6 +158,8 @@ def probe(path):
                 info["pix_fmt"] = s.get("pix_fmt") or ""
                 info["color_transfer"] = s.get("color_transfer") or ""
                 info["color_primaries"] = s.get("color_primaries") or ""
+                # 只在 HDR 源上才有，用来给 tonemap 的 npl 定白点
+                info["max_cll"] = s.get("max_content_light_level") or 0
         return info
     except Exception:
         return {}
@@ -177,6 +188,50 @@ def unique_path(folder, base, ext, overwrite=False):
     return out
 
 
+def resolve_preset(kind, requested):
+    """文件类型决定预设能用哪个。返回 (实际生效的预设, 是否被改写)。
+
+    改成静默切换会让人以为参数生效了，所以调用方要能用第二个返回值给出提示。
+    """
+    if kind == "image":
+        return "image", requested != "image"
+    if kind == "audio":
+        return "audio", requested != "audio"
+    # 视频（以及识别不出来的文件按视频算）不能用音频/图片预设
+    eff = "movie" if requested in ("audio", "image") else requested
+    return eff, eff != requested
+
+
+def clamp_abitrate(value, default=160):
+    """音轨码率落在安全区间内；传了非法值就退回默认，不让它去撞 ffmpeg。"""
+    try:
+        v = int(value)
+    except (TypeError, ValueError):
+        return default
+    lo, hi = AUDIO_BITRATE_RANGE
+    return max(lo, min(hi, v))
+
+
+def tonemap_filter(cfg, job=None):
+    """HDR(PQ/HLG) → SDR 的滤镜链。
+
+    npl 是「源的白点有多亮」：SDR 参考通常按 100 nit 算，HDR 母版常在 400~1000。
+    cfg["tonemap_npl"] 可以是数字，也可以是 "auto"——auto 用 ffprobe 读到的
+    max_content_light_level，读不到就退回 100。
+    """
+    curve = cfg.get("tonemap_curve") or "hable"
+    if curve not in TONEMAP_CURVES:
+        curve = "hable"
+    npl = cfg.get("tonemap_npl", 100)
+    if isinstance(npl, str) and npl.strip().lower() in ("auto", ""):
+        npl = (job or {}).get("max_cll") or 100
+    npl = max(100, min(4000, int(npl)))
+    # desat 只在 hable 上关掉（默认 2 会把高光洗白）；其它曲线保留 ffmpeg 默认
+    extra = ":desat=0" if curve == "hable" else ""
+    return (f"zscale=t=linear:npl={npl},format=gbrpf32le,zscale=p=bt709,"
+            f"tonemap={curve}{extra},zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
 def build_command(job, cfg, out_path):
     preset = job["preset"]
     q = cfg["quality"]
@@ -189,6 +244,11 @@ def build_command(job, cfg, out_path):
 
     if job["kind"] == "image":
         fmt = cfg.get("image_fmt", "webp")
+        res = cfg.get("resolution")
+        if res in ("1080p", "720p"):
+            # 图片也吃「限制分辨率」：长边超了就等比缩，两个方向都写死 min 才不会被撑大
+            limit = res[:-1]
+            cmd += ["-vf", f"scale='min({limit},iw)':'min({limit},ih)':force_original_aspect_ratio=decrease"]
         if fmt == "webp":
             cmd += ["-c:v", "libwebp", "-quality", str(v), "-compression_level", "6", "-preset", "photo"]
         elif fmt == "jxl":
@@ -242,9 +302,8 @@ def build_command(job, cfg, out_path):
                 "-quality", "balanced", "-profile:v", amf_profile, "-tag:v", "hvc1"]
 
     if tone:
-        # HDR(PQ/HLG) → SDR：线性化 → 换 BT.709 原色 → hable 曲线压高光 → 回到 BT.709 电视范围
-        vf.append("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-                  "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+        # HDR(PQ/HLG) → SDR：线性化 → 换 BT.709 原色 → 选定的曲线压高光 → 回到 BT.709 电视范围
+        vf.append(tonemap_filter(cfg, job))
         cmd += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
     elif preset in ("movie", "anim", "compat"):
         # 10-bit 源原样保留；x264 / 8-bit 源走 yuv420p
@@ -263,7 +322,7 @@ def build_command(job, cfg, out_path):
     if job.get("has_audio") is False:
         cmd += ["-an"]
     elif job["ext_out"] == ".mp4":
-        abr = int(cfg.get("video_abitrate") or 160)
+        abr = clamp_abitrate(cfg.get("video_abitrate"))
         cmd += ["-c:a", "aac", "-b:a", f"{abr}k"]
     else:
         cmd += ["-c:a", "copy"]
@@ -299,6 +358,33 @@ def attach_console():
         pass
 
 
+def abitrate_arg(text):
+    """argparse 的 --abitrate 校验：越界直接报错退出，别让 999 悄悄改协议行为。"""
+    import argparse
+    try:
+        v = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"音轨码率要整数（kbps），收到 {text!r}")
+    lo, hi = AUDIO_BITRATE_RANGE
+    if not lo <= v <= hi:
+        raise argparse.ArgumentTypeError(f"音轨码率应在 {lo}~{hi} kbps 之间，收到 {v}")
+    return v
+
+
+def npl_arg(text):
+    """tonemap 白点：数字（nit）或 auto。"""
+    import argparse
+    if str(text).strip().lower() == "auto":
+        return "auto"
+    try:
+        v = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"npl 要给数字（nit）或 auto，收到 {text!r}")
+    if not 100 <= v <= 4000:
+        raise argparse.ArgumentTypeError(f"npl 应在 100~4000 nit 之间，收到 {v}")
+    return v
+
+
 def run_cli(argv):
     import argparse
     if sys.stdout is None:
@@ -308,12 +394,18 @@ def run_cli(argv):
     ap.add_argument("-o", "--out")
     ap.add_argument("-p", "--preset", default="movie", choices=list(PRESETS))
     ap.add_argument("-q", "--quality", type=int, default=58)
-    ap.add_argument("--abitrate", type=int, default=DEFAULT_CFG["video_abitrate"],
-                    help="视频里 AAC 音轨的码率（kbps），默认 160")
+    ap.add_argument("--abitrate", type=abitrate_arg, default=DEFAULT_CFG["video_abitrate"],
+                    help=f"视频里 AAC 音轨的码率（kbps，{AUDIO_BITRATE_RANGE[0]}~{AUDIO_BITRATE_RANGE[1]}），默认 160")
     ap.add_argument("--overwrite", action="store_true",
                     help="输出路径已存在时直接覆盖；默认自动改名成 xxx (1).mp4")
     ap.add_argument("--no-tonemap", action="store_true",
                     help="HDR 源不做 HDR→SDR 色调映射（默认会转成 BT.709 SDR，HDR 屏上不必开）")
+    ap.add_argument("--tonemap-curve", dest="tonemap_curve", default=DEFAULT_CFG["tonemap_curve"],
+                    choices=list(TONEMAP_CURVES), help="HDR→SDR 曲线，默认 hable")
+    ap.add_argument("--npl", type=npl_arg, default=DEFAULT_CFG["tonemap_npl"],
+                    help="tonemap 的源白点（nit）或 auto（读 max_content_light_level），默认 100")
+    ap.add_argument("--resolution", default=DEFAULT_CFG["resolution"], choices=["原始", "1080p", "720p"],
+                    help="限制长边分辨率（视频与图片都生效），默认原始")
     ap.add_argument("--full-load", action="store_true", help="关闭低负载限制")
     a = ap.parse_args(argv)
 
@@ -327,12 +419,15 @@ def run_cli(argv):
         return 2
 
     kind = file_kind(a.input) or "video"
-    if kind == "video" and a.preset in ("audio", "image"):
-        a.preset = "movie"
-    elif kind == "audio":
-        a.preset = "audio"
-    elif kind == "image":
-        a.preset = "image"
+    requested = a.preset
+    a.preset, rewritten = resolve_preset(kind, requested)
+    if rewritten:
+        # 静默改预设会让人以为参数生效了，这里明确说一声，同时留在 JSON 里可核对
+        try:
+            print(f"提示：文件类型是 {kind}，预设 -p {requested} 不适用，已按 {a.preset} 执行",
+                  file=sys.stderr)
+        except Exception:
+            pass
     info = probe(a.input)
     ext = os.path.splitext(a.input)[1]
     if kind == "video":
@@ -350,17 +445,19 @@ def run_cli(argv):
 
     job = {"path": a.input, "kind": kind, "preset": a.preset, "ext_out": ext,
            "has_audio": info.get("has_audio", False), "duration": info.get("duration", 0),
-           "size": info.get("size", 0),
+           "size": info.get("size", 0), "max_cll": info.get("max_cll", 0),
            "pix_fmt": info.get("pix_fmt", ""), "color_transfer": info.get("color_transfer", ""),
            "color_primaries": info.get("color_primaries", "")}
     cfg = dict(DEFAULT_CFG, quality=a.quality, lowload=not a.full_load,
-               video_abitrate=a.abitrate, overwrite=a.overwrite, tonemap=not a.no_tonemap)
+               video_abitrate=a.abitrate, overwrite=a.overwrite, tonemap=not a.no_tonemap,
+               tonemap_curve=a.tonemap_curve, tonemap_npl=a.npl, resolution=a.resolution)
     cmd = build_command(job, cfg, out)
     t0 = time.time()
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                        errors="replace", creationflags=creation_flags(cfg["lowload"]))
     ok = p.returncode == 0 and os.path.exists(out)
     res = {"ok": ok, "output": out if ok else None,
+           "preset_requested": requested, "preset_effective": a.preset,
            "src_bytes": job["size"],
            "out_bytes": os.path.getsize(out) if ok else 0,
            "seconds": round(time.time() - t0, 1),
@@ -541,7 +638,12 @@ class App:
         self.var_tm = tk.BooleanVar(value=bool(self.cfg.get("tonemap", True)))
         ttk.Checkbutton(aux3, text="HDR→SDR 色调映射", variable=self.var_tm,
                         command=self.on_aux).pack(side="left")
-        ttk.Label(aux3, text="HDR10 / HLG 源转成 BT.709 SDR（hable 曲线）；"
+        self.var_curve = tk.StringVar(value=self.cfg.get("tonemap_curve", "hable"))
+        cbo_curve = ttk.Combobox(aux3, textvariable=self.var_curve, state="readonly", width=9,
+                                 values=list(TONEMAP_CURVES))
+        cbo_curve.pack(side="left", padx=(8, 0))
+        cbo_curve.bind("<<ComboboxSelected>>", lambda e: self.on_aux())
+        ttk.Label(aux3, text="HDR10 / HLG 源转成 BT.709 SDR（曲线见左）；"
                              "HDR 屏上看原片就别勾，改了只对后续任务生效",
                   style="Muted.TLabel").pack(side="left", padx=(8, 0))
 
@@ -653,6 +755,8 @@ class App:
             self.cfg["video_abitrate"] = 160
         self.cfg["overwrite"] = bool(self.var_ow.get())
         self.cfg["tonemap"] = bool(self.var_tm.get())
+        curve = self.var_curve.get()
+        self.cfg["tonemap_curve"] = curve if curve in TONEMAP_CURVES else "hable"
         self.save_cfg()
         self.refresh_quality_label()
 
@@ -686,7 +790,8 @@ class App:
             # 先排队、后探测：探测要起 ffprobe，30 s 超时/个，放在 UI 线程里批量添加会冻界面
             job = {"path": f, "kind": kind, "status": "探测中", "out": None, "out_size": 0,
                    "size": size, "meta": "识别中…", "duration": 0, "has_audio": None,
-                   "pix_fmt": "", "color_transfer": "", "color_primaries": "", "progress": 0, "iid": None}
+                   "pix_fmt": "", "color_transfer": "", "color_primaries": "", "max_cll": 0,
+                   "progress": 0, "iid": None}
             job["iid"] = self.tree.insert("", "end", values=(
                 os.path.basename(f), {"video": "视频", "audio": "音频", "image": "图片"}[kind],
                 "识别中…", human(size), "探测中", "-", "-"))
@@ -719,6 +824,7 @@ class App:
                 job["pix_fmt"] = info.get("pix_fmt", "")
                 job["color_transfer"] = info.get("color_transfer", "")
                 job["color_primaries"] = info.get("color_primaries", "")
+                job["max_cll"] = info.get("max_cll", 0)
                 if job["kind"] == "video":
                     w, h = info.get("w"), info.get("h")
                     dims = f"{w}x{h}" if w and h else "分辨率未知"

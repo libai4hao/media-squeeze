@@ -46,16 +46,17 @@
 
 关掉后恢复满线程，速度快一些，但整机功耗和温度会上去。注意：硬件编码（AMD AMF）走驱动自身的并行，不受线程池限制。
 
-## 行为口径（v1.2）
+## 行为口径（v1.3）
 
 - **画质滑块即时生效**：拖动即写入配置并直接进 `-crf` / `-qp` / `-quality`，标签显示的就是实际参数。
 - **音轨只在明确无音轨时才丢**：探测失败或没装 ffprobe 时不会 `-an`，宁可让 ffmpeg 自己判断，产出不会静默无声。
-- **HDR 源默认转 SDR**：传输曲线是 PQ(smpte2084) / HLG 的片子，走 `zscale → tonemap=hable → BT.709` 链路转成 8-bit SDR，输出打上 bt709 标记（SDR 屏不会发灰）。HDR 屏上看原片就取消勾选「HDR→SDR 色调映射」（CLI `--no-tonemap`），此时按 10-bit 原样压并带上 bt2020/PQ 标记。
+- **HDR 源默认转 SDR**：传输曲线是 PQ(smpte2084) / HLG 的片子，走 `zscale → tonemap → BT.709` 链路转成 8-bit SDR，输出打上 bt709 标记（SDR 屏不会发灰）。曲线可选 `hable`（默认，压得最狠）/ `mobius` / `reinhard` / `clip`（界面下拉，CLI `--tonemap-curve`）；源白点用 `--npl` 指定，默认 100 nit，`--npl auto` 会读 ffprobe 的 `max_content_light_level`。HDR 屏上看原片就取消勾选（CLI `--no-tonemap`），此时按 10-bit 原样压并带上 bt2020/PQ 标记。
 - **10-bit 源按 10-bit 压**（x265 / AMF）：`yuv420p10le` 原样保留，AMF 走 Main10 profile；x264 兼容模式固定 8-bit。注意 HDR 源默认已转 SDR（8-bit），要保持 10-bit 得关掉上一条的映射。
 - **PNG 是无损**，不吃画质滑块，标签会如实写出来；**Opus 上限 256 kbps**，滑块拉到 320 时标签显示 `320→256`。
 - **关窗即收尾**：正在编码时关闭窗口，会先 kill ffmpeg、删半成品再退出，不留孤儿进程。
 - **添加文件先入队、后台探测**：批量拖入不再卡界面；探测期间就能点开始，时长未知时进度条停在 0%。
-- **视频音轨码率可调**：输出 mp4 时 AAC 音轨默认 160 kbps，界面「音轨码率」可选 96 / 128 / 160 / 192 / 256（CLI 用 `--abitrate`）；音频预设的码率仍由画质滑块决定，勾了「保留字幕」输出 MKV 时音轨仍旧原样 copy、不受这个下拉影响。
+- **视频音轨码率可调**：输出 mp4 时 AAC 音轨默认 160 kbps，界面「音轨码率」可选 96 / 128 / 160 / 192 / 256（CLI `--abitrate`，接受 32~512，越界直接报错退出）；音频预设的码率仍由画质滑块决定，勾了「保留字幕」输出 MKV 时音轨仍旧原样 copy、不受这个下拉影响。
+- **「限制分辨率」对图片也生效**：选 1080p / 720p 时长边超过就等比缩，图片不会再原样吐出来（CLI `--resolution`）。
 - **同名成品默认不覆盖**：自动落到 `xxx (1).mp4`、`xxx (2).mp4`；勾上「同名成品直接覆盖」（CLI `--overwrite`）才写回原路径。
 - 低负载的任务间隔只加在任务之间，最后一个任务后不再等 3 秒。
 
@@ -67,11 +68,11 @@ MediaSqueeze.exe --cli ".\in\movie.mkv" -p movie -q 58 -o ".\out\movie_min.mp4"
 
 `-p` 可选 `movie` / `anim` / `compat` / `fast` / `audio` / `image`；`-q` 是 0~100 的滑块值（58 ≈ CRF 23）。默认低负载（8 线程 + 低优先级），加 `--full-load` 放开。返回 JSON（ok / 体积 / 耗时 / 完整命令），方便脚本批处理。
 
-`--abitrate 160` 控制 mp4 里 AAC 音轨的码率（kbps）；不给 `-o` 时默认输出到源文件旁边并自动避让同名文件，`--overwrite` 才覆盖。显式给了 `-o` 就按给定路径写（同名即覆盖）。
+`--abitrate 160` 控制 mp4 里 AAC 音轨的码率（kbps，允许 32~512，越界直接报错退出）；`--resolution 1080p|720p|原始` 限制长边（视频和图片都吃）；不给 `-o` 时默认输出到源文件旁边并自动避让同名文件，`--overwrite` 才覆盖。显式给了 `-o` 就按给定路径写（同名即覆盖）。
 
-`--no-tonemap` 关掉 HDR→SDR 映射：HDR 源会按 10-bit 原样压、带上 bt2020/PQ 标记，适合拿到 HDR 屏上播放的场合；默认是转成 SDR（见下节行为口径）。
+`--no-tonemap` 关掉 HDR→SDR 映射：HDR 源会按 10-bit 原样压、带上 bt2020/PQ 标记，适合拿到 HDR 屏上播放的场合；默认是转成 SDR（见上节行为口径）。曲线与白点用 `--tonemap-curve hable|mobius|reinhard|clip`、`--npl <nit|auto>` 调。
 
-注意：`-p` 会被文件类型改写——视频文件给 `-p audio` 会按 `movie` 压，音频文件给 `-p movie` 会按 `audio` 压，不报错也不提示。
+`-p` 与文件类型冲突时按类型执行，并在 stderr 打一行提示、JSON 里回显 `preset_requested` / `preset_effective`（视频给 `-p audio` → 按 `movie` 压，音频给 `-p movie` → 按 `audio` 压）。
 
 ## ffmpeg 从哪来
 
@@ -96,9 +97,10 @@ tests\test_no_local_paths.py  脱敏扫描脚本自身的口径测试（误报/�
 scripts\check_no_local_paths.py  脱敏扫描：源码按行、exe 按字节（含 UTF-16 字符串）
 scripts\smoke_exe.py    对打好的 exe 做 --selftest + 真压样片冒烟，退出码判成败
 bench\bench.py          压制基准矩阵，产出 bench\metrics\results.csv（用合成样片时写 results_samples.csv）
+bench\stress.py         压力片段矩阵：暗场色带 / 胶片颗粒 / 快速横摇，产出 results_stress.csv
 bench\validate.py       用交付工具复测同一组参数，与基准比对
 bench\clips\            真实测试素材（不进库，见 .gitignore）
-bench\samples\          可再分发的合成小样片（进库，bench 缺素材时自动回退）
+bench\samples\          6 个可再分发的合成小样片（进库，bench 缺素材时自动回退）
 bench\make_samples.ps1  重新生成 bench\samples 的样片
 presets\                4 个 ShanaEncoder 预设备份
 docs\测试报告.md         VMAF / SSIM 实测数据与选型建议
@@ -132,26 +134,29 @@ python scripts\smoke_exe.py                              # --selftest + 真压�
 ## 自测
 
 ```powershell
-python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：34 条，离线、不弹窗
+python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：48 条，离线、不弹窗
 python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
 
-`bench\bench.py` 与 `bench\validate.py` 优先用 `bench\clips` 里的真实样片（10 秒 1080p，`movie_jellyfish_1080p.mp4` / `anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外）；没有就自动回退到仓库自带的 `bench\samples\`（ffmpeg 合成、6 秒 640×360），此时 CSV 写成 `results_samples.csv`，不会覆盖真实素材的基准数据。引擎与评测器：
+`bench\bench.py` 与 `bench\validate.py` 优先用 `bench\clips` 里的真实样片（10 秒 1080p，`movie_jellyfish_1080p.mp4` / `anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外）；没有就自动回退到仓库自带的 `bench\samples\`（ffmpeg 合成、640×360），此时 CSV 写成 `results_samples.csv`，不会覆盖真实素材的基准数据。引擎与评测器：
 
 ```powershell
 $env:SHANA_FFMPEG = '...\ShanaEncoder\tools\x64\ShanaEncoder.sha'   # 基准引擎
 $env:FFMPEG_EVAL  = '...\ffmpeg.exe'                                 # 带 libvmaf，算 VMAF/SSIM
+$env:BENCH_THREADS = 8     # 可选：限制每任务线程数（满核跑 x265 有掉电风险时用）
+$env:BENCH_PAUSE   = 5      # 可选：样本之间的空档秒数
 python bench\bench.py
+python bench\stress.py     # 压力片段：暗场色带 / 胶片颗粒 / 快速横摇
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 34 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 48 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
 
 ## 已知边界
 
 - 仅 Windows：依赖 `CREATE_NO_WINDOW`、`BELOW_NORMAL_PRIORITY_CLASS`、`os.startfile`。
-- 图片不受「限制分辨率」影响（这套缩放只作用于视频；图片要缩尺寸得先自己改，或用外部工具）。
-- HDR→SDR 用固定 `hable` 曲线，没有做逐片调参；极端高光/霓虹素材可能出现轻微偏色，观感复核还需要真 HDR 素材和 HDR 屏（本机是 SDR 屏，只做了链路与标记验证）。
+- HDR→SDR 曲线可换，但没做逐片自适应调参：`npl` 默认按 100 nit 白点算，`--npl auto` 只在源带 `max_content_light_level` 时才准；观感复核仍缺真 HDR 素材与 HDR 屏（本机 SDR 屏，只验证了链路、标记与曲线间的相对差异）。
+- 合成样片（`bench\samples\`）只证明流程与横向趋势，不能替代真实影片结论；胶片颗粒样片的源片为了控制体积已压到 CRF 28，颗粒强度比真胶片弱。
 
 ## 许可
 

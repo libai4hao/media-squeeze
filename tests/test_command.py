@@ -224,5 +224,92 @@ class CliTest(unittest.TestCase):
         self.assertIn("ffmpeg", buf.getvalue())
 
 
+class AbitrateValidationTest(unittest.TestCase):
+    def test_arg_out_of_range_rejected(self):
+        """CLI 传 999 必须当场报错，而不是交给 ffmpeg 自己截断"""
+        import argparse
+        with self.assertRaises(argparse.ArgumentTypeError):
+            A.abitrate_arg("999")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            A.abitrate_arg("0")
+        with self.assertRaises(argparse.ArgumentTypeError):
+            A.abitrate_arg("128.5")
+
+    def test_arg_in_range_passes(self):
+        self.assertEqual(A.abitrate_arg("160"), 160)
+        self.assertEqual(A.abitrate_arg("32"), 32)
+
+    def test_cfg_value_clamped(self):
+        """配置里被手改成 999（改 config.json）也不能原样落进命令"""
+        self.assertEqual(A.clamp_abitrate(999), A.AUDIO_BITRATE_RANGE[1])
+        self.assertEqual(A.clamp_abitrate(1), A.AUDIO_BITRATE_RANGE[0])
+        self.assertEqual(A.clamp_abitrate("abc"), 160)
+        cmd = A.build_command(JOB_V, dict(CFG, video_abitrate=999), OUT)
+        self.assertEqual(cmd[cmd.index("-b:a") + 1], f"{A.AUDIO_BITRATE_RANGE[1]}k")
+
+
+class PresetResolveTest(unittest.TestCase):
+    def test_image_file_forces_image_preset(self):
+        self.assertEqual(A.resolve_preset("image", "movie"), ("image", True))
+        self.assertEqual(A.resolve_preset("image", "image"), ("image", False))
+
+    def test_audio_file_forces_audio_preset(self):
+        self.assertEqual(A.resolve_preset("audio", "compat"), ("audio", True))
+
+    def test_video_file_rejects_audio_and_image_presets(self):
+        self.assertEqual(A.resolve_preset("video", "image"), ("movie", True))
+        self.assertEqual(A.resolve_preset("video", "compat"), ("compat", False))
+
+
+class ImageResizeTest(unittest.TestCase):
+    JOB_I = {"path": "a.png", "kind": "image", "preset": "image", "ext_out": ".webp"}
+
+    def test_image_scaled_when_limit_set(self):
+        """「限制分辨率」对图片也必须生效（v1.2 之前这里是死开关）"""
+        cmd = A.build_command(dict(self.JOB_I), dict(CFG, resolution="1080p"), "o.webp")
+        vf = cmd[cmd.index("-vf") + 1]
+        self.assertIn("min(1080,iw)", vf)
+        self.assertIn("force_original_aspect_ratio=decrease", vf)
+
+    def test_image_untouched_at_original(self):
+        cmd = A.build_command(dict(self.JOB_I), dict(CFG, resolution="原始"), "o.webp")
+        self.assertNotIn("-vf", cmd)
+
+    def test_video_limit_still_works(self):
+        cmd = A.build_command(dict(JOB_V), dict(CFG, resolution="720p"), OUT)
+        self.assertIn("min(720,ih)", cmd[cmd.index("-vf") + 1])
+
+
+class TonemapCurveTest(unittest.TestCase):
+    HDR = dict(JOB_V, pix_fmt="yuv420p10le", color_transfer="smpte2084",
+               color_primaries="bt2020", max_cll=1000)
+
+    def vf_of(self, cfg):
+        cmd = A.build_command(self.HDR, cfg, OUT)
+        return cmd[cmd.index("-vf") + 1]
+
+    def test_default_curve_is_hable_without_desat(self):
+        self.assertIn("tonemap=hable:desat=0", self.vf_of(CFG))
+
+    def test_other_curves_pass_through(self):
+        for curve in ("mobius", "reinhard", "clip"):
+            vf = self.vf_of(dict(CFG, tonemap_curve=curve))
+            self.assertIn(f"tonemap={curve}", vf)
+            self.assertNotIn("desat=0", vf)
+
+    def test_unknown_curve_falls_back_to_hable(self):
+        self.assertIn("tonemap=hable", self.vf_of(dict(CFG, tonemap_curve="nope")))
+
+    def test_npl_auto_uses_probe(self):
+        self.assertIn("npl=1000", self.vf_of(dict(CFG, tonemap_npl="auto")))
+        # 探测拿不到最大亮度时退回 100
+        job = dict(self.HDR, max_cll=0)
+        cmd = A.build_command(job, dict(CFG, tonemap_npl="auto"), OUT)
+        self.assertIn("npl=100", cmd[cmd.index("-vf") + 1])
+
+    def test_npl_clamped(self):
+        self.assertIn("npl=100", self.vf_of(dict(CFG, tonemap_npl=10)))
+
+
 if __name__ == "__main__":
     unittest.main()
