@@ -13,6 +13,11 @@ on:
 permissions:
   contents: write          # 上传 Release 资产需要写权限
 
+# runner 的默认 stdout 是 cp1252，脚本里的中文输出会 UnicodeEncodeError
+env:
+  PYTHONUTF8: '1'
+  PYTHONIOENCODING: utf-8
+
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false   # 打包不能被打断一半

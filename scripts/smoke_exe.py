@@ -17,6 +17,13 @@ import subprocess
 import sys
 import tempfile
 
+# 同 check_no_local_paths：runner 的 stdout 可能是 cp1252，中文输出会炸
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 
 def run(cmd, timeout, label):
     print("→ {}".format(label))

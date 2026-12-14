@@ -18,6 +18,13 @@ import os
 import re
 import sys
 
+# Windows runner 的 stdout 默认是 cp1252，直接 print 中文会 UnicodeEncodeError
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
 # 关键词拆开拼，避免本文件自身被扫中；只用于二进制产物，扫源码时不启用
 BINARY_WORDS = ["Ana" + "conda", "Shana" + "Encoder", "utools", "vibe" + "-work"]
 
