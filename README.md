@@ -1,6 +1,6 @@
 # 轻压 MediaSqueeze
 
-[![CI](https://github.com/libai4hao/media-squeeze/actions/workflows/ci.yml/badge.svg)](https://github.com/libai4hao/media-squeeze/actions/workflows/ci.yml)
+[![CI](https://github.com/libai4hao/media-squeeze/actions/workflows/ci.yml/badge.svg)](https://github.com/libai4hao/media-squeeze/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/libai4hao/media-squeeze?label=release)](https://github.com/libai4hao/media-squeeze/releases/latest)
 
 一个简洁的音视频 / 图片压缩 GUI：拖进来、选预设、点开始。底层是 ffmpeg，参数按实测结论调过（见 `docs/测试报告.md`）。
 
@@ -8,7 +8,7 @@
 
 ## 用法
 
-1. 运行 `MediaSqueeze.exe`（单文件，免安装），或 `python app\app.py`。
+1. 运行 `MediaSqueeze.exe`（单文件，免安装，从 [Releases](https://github.com/libai4hao/media-squeeze/releases/latest) 下载），或 `python app\app.py`。ffmpeg 不含在内，见下面「ffmpeg 从哪来」。
 2. 把视频 / 音频 / 图片（或整个文件夹，只扫第一层）拖进窗口。
 3. 选预设、拖画质滑块，点「开始压制」。
 4. 输出默认落在源文件旁边，文件名加 `_min`；也可指定输出文件夹。
