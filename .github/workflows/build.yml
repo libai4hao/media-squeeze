@@ -47,7 +47,7 @@ jobs:
           TAG: ${{ inputs.attach_tag }}
         run: |
           $ver = (Select-String -Path app\app.py -Pattern '^VERSION = "([\d.]+)"').Matches.Groups[1].Value
-          $want = $env:TAG -replace '^v', ''
+          $want = ($env:TAG -replace '^v', '') -split '-' | Select-Object -First 1   # v1.3-beta 只比 1.3
           Write-Host "app.py VERSION=$ver  目标 tag=$env:TAG"
           if ($ver -ne $want) {
             Write-Host "::error::版本不一致：app.py 是 $ver，tag 是 $env:TAG。先改 VERSION 再发版。"
