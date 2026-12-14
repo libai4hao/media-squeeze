@@ -33,7 +33,7 @@ MET = os.path.join(ROOT, "bench", "metrics")
 
 BELOW_NORMAL = 0x00004000
 
-AUDIO = ["-c:a", "libfdk_aac", "-b:a", "128k"]
+AUDIO = ["-c:a", "aac", "-b:a", "128k"]   # 用内置 aac：libfdk_aac 属 non-free，多数发行版 ffmpeg 没有
 BASE = ["-map", "0:v:0", "-map", "0:a:0?", "-sn", "-movflags", "+faststart"]
 
 CASES = {
@@ -58,10 +58,24 @@ CASES = {
     ],
 }
 
+# 真实素材（10 秒 1080p，体积大、不入库）优先；缺了就退回仓库自带的合成小样片
 SOURCES = {
     "movie": os.path.join(CLIPS, "movie_jellyfish_1080p.mp4"),
     "anim": os.path.join(CLIPS, "anim_sintel_1080p.mp4"),
 }
+SAMPLES = {
+    "movie": os.path.join(ROOT, "bench", "samples", "sample_movie.mp4"),
+    "anim": os.path.join(ROOT, "bench", "samples", "sample_anim.mp4"),
+}
+
+
+def source_for(kind):
+    """返回 (路径, 是否合成样片)。合成样片只能验证流程，画质结论不能拿它说话。"""
+    real = SOURCES.get(kind)
+    if real and os.path.isfile(real):
+        return real, False
+    sample = SAMPLES.get(kind)
+    return (sample, True) if sample and os.path.isfile(sample) else (None, False)
 
 
 def run(cmd, timeout=1800):
@@ -108,24 +122,34 @@ def ssim(dist, ref):
 
 
 def main():
-    if not SHANA_SHA or not os.path.isfile(SHANA_SHA):
-        print("缺少基准引擎：请设置 SHANA_FFMPEG 指向 ShanaEncoder 自带的 ffmpeg（ShanaEncoder.sha）")
-        return 2
+    global SHANA_SHA
+    if not SHANA_SHA or not os.path.isfile(SHANA_SHA or ""):
+        # 没有 ShanaEncoder 也能跑通流程：退回评测器/ PATH 上的同一个 ffmpeg
+        fallback = EVAL if EVAL and os.path.isfile(EVAL) else ""
+        if not fallback:
+            print("缺少基准引擎：请设置 SHANA_FFMPEG 指向 ShanaEncoder 自带的 ffmpeg（ShanaEncoder.sha）")
+            return 2
+        SHANA_SHA = fallback
+        print(f"未设置 SHANA_FFMPEG，改用 {os.path.basename(fallback)} 作为引擎（只验流程，不与测试报告的 ShanaEncoder 数据横比）")
     if not EVAL or not os.path.isfile(EVAL):
         print("缺少评测器：请设置 FFMPEG_EVAL 指向带 libvmaf 的 ffmpeg.exe")
         return 2
-    missing = [p for p in SOURCES.values() if not os.path.isfile(p)]
+    resolved = {k: source_for(k) for k in CASES}
+    missing = [k for k, (p, _) in resolved.items() if not p]
     if missing:
         print("缺少样片（10 秒 / 1080p，测试口径见 docs\\测试报告.md），先放到：")
-        for p in missing:
-            print("  " + p)
+        for k in missing:
+            print("  " + SOURCES[k])
+        print("或运行 bench\\make_samples.ps1 生成可再分发的合成样片")
         return 2
+    if any(synthetic for _, synthetic in resolved.values()):
+        print("注意：在用 bench\\samples 的合成样片，VMAF / 体积只用于回归对比，不能当真实素材的画质结论")
     enc = engine()
     os.makedirs(OUT, exist_ok=True)
     os.makedirs(MET, exist_ok=True)
     rows = []
     for kind, cases in CASES.items():
-        src = SOURCES[kind]
+        src = resolved[kind][0]
         info = probe(src)
         print(f"\n=== {kind}: {os.path.basename(src)} {info['width']}x{info['height']} "
               f"{info['bitrate']/1e6:.1f} Mbps ===", flush=True)
@@ -156,11 +180,13 @@ def main():
     if not rows:
         print("没有成功样本，未写 CSV")
         return 1
-    with open(os.path.join(MET, "results.csv"), "w", newline="", encoding="utf-8-sig") as f:
+    # 合成样片不覆盖真实素材的基准数据，免得把测试报告的口径冲掉
+    csv_name = "results_samples.csv" if any(s for _, s in resolved.values()) else "results.csv"
+    with open(os.path.join(MET, csv_name), "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         w.writeheader()
         w.writerows(rows)
-    print("\nsaved:", os.path.join(MET, "results.csv"))
+    print("\nsaved:", os.path.join(MET, csv_name))
     return 0
 
 

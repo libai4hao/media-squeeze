@@ -157,6 +157,58 @@ class OverwriteTest(unittest.TestCase):
         self.assertEqual(out, self.existing)
 
 
+class HdrTest(unittest.TestCase):
+    HDR = dict(JOB_V, pix_fmt="yuv420p10le", color_transfer="smpte2084", color_primaries="bt2020")
+
+    def test_is_hdr_only_on_pq_hlg(self):
+        self.assertTrue(A.is_hdr(self.HDR))
+        self.assertTrue(A.is_hdr(dict(JOB_V, color_transfer="arib-std-b67")))
+        self.assertFalse(A.is_hdr(dict(JOB_V, color_transfer="bt709", color_primaries="bt2020")))
+        self.assertFalse(A.is_hdr(JOB_V))
+
+    def test_tonemap_default_on(self):
+        cmd = A.build_command(self.HDR, CFG, OUT)
+        vf = cmd[cmd.index("-vf") + 1]
+        self.assertIn("tonemap=hable", vf)
+        self.assertTrue(vf.endswith("format=yuv420p"))
+        self.assertEqual(cmd[cmd.index("-color_trc") + 1], "bt709")
+
+    def test_tonemap_off_keeps_tenbit(self):
+        cmd = A.build_command(self.HDR, dict(CFG, tonemap=False), OUT)
+        vf = cmd[cmd.index("-vf") + 1]
+        self.assertNotIn("tonemap", vf)
+        self.assertTrue(vf.endswith("format=yuv420p10le"))
+        self.assertEqual(cmd[cmd.index("-color_trc") + 1], "smpte2084")
+
+    def test_sdr_tenbit_not_tonemapped(self):
+        """广色域但 SDR 曲线的 10-bit 源不该被 hable 曲线压一遍"""
+        job = dict(JOB_V, pix_fmt="yuv420p10le", color_transfer="bt709")
+        vf = A.build_command(job, CFG, OUT)[A.build_command(job, CFG, OUT).index("-vf") + 1]
+        self.assertNotIn("tonemap", vf)
+
+    def test_compat_is_eight_bit(self):
+        job = dict(self.HDR, preset="compat")
+        vf = A.build_command(job, CFG, OUT)[3:][A.build_command(job, CFG, OUT)[3:].index("-vf") + 1]
+        self.assertTrue(vf.endswith("format=yuv420p"))
+
+
+class AmfProfileTest(unittest.TestCase):
+    def test_tenbit_gets_main10(self):
+        job = dict(JOB_V, preset="fast", pix_fmt="yuv420p10le")
+        cmd = A.build_command(job, CFG, OUT)
+        self.assertEqual(cmd[cmd.index("-profile:v") + 1], "2")
+
+    def test_eightbit_gets_main(self):
+        job = dict(JOB_V, preset="fast", pix_fmt="yuv420p")
+        cmd = A.build_command(job, CFG, OUT)
+        self.assertEqual(cmd[cmd.index("-profile:v") + 1], "1")
+
+    def test_tonemapped_hdr_gets_main(self):
+        job = dict(JOB_V, preset="fast", pix_fmt="yuv420p10le", color_transfer="smpte2084")
+        cmd = A.build_command(job, CFG, OUT)
+        self.assertEqual(cmd[cmd.index("-profile:v") + 1], "1")
+
+
 class CliTest(unittest.TestCase):
     def test_missing_ffmpeg_returns_2(self):
         """没装 ffmpeg 时 CLI 要给可判读的结果，不能摊成 NoneType 异常"""

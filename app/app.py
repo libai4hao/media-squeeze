@@ -30,6 +30,7 @@ AUDIO_EXT = {".mp3", ".flac", ".wav", ".aac", ".m4a", ".ogg", ".opus", ".wma", "
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".jxl", ".avif"}
 # 10-bit 源：x265 能原样吃下，不能按 8-bit 强转（否则暗部与渐变会塌）
 TEN_BIT_PIXFMTS = {"yuv420p10le", "yuv422p10le", "yuv444p10le", "p010le", "p016le"}
+HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}   # PQ / HLG
 
 # ---------------------------------------------------------------- paths
 def app_dir():
@@ -64,6 +65,7 @@ DEFAULT_CFG = {
     "preset": "movie", "quality": 58, "outmode": "same", "outdir": "",
     "lowload": True, "threads": 8, "resolution": "原始", "subs": False,
     "image_fmt": "webp", "audio_fmt": "opus", "video_abitrate": 160, "overwrite": False,
+    "tonemap": True,
 }
 
 # ---------------------------------------------------------------- presets
@@ -130,7 +132,7 @@ def probe(path):
     if not FFPROBE:
         return {}
     cmd = [FFPROBE, "-v", "error", "-show_entries",
-           "format=duration,size:stream=codec_type,codec_name,width,height,bit_rate,pix_fmt",
+           "format=duration,size:stream=codec_type,codec_name,width,height,bit_rate,pix_fmt,color_transfer,color_primaries",
            "-of", "json", path]
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
@@ -145,12 +147,19 @@ def probe(path):
             if s.get("codec_type") == "video":
                 info["w"], info["h"] = s.get("width"), s.get("height")
                 info["pix_fmt"] = s.get("pix_fmt") or ""
+                info["color_transfer"] = s.get("color_transfer") or ""
+                info["color_primaries"] = s.get("color_primaries") or ""
         return info
     except Exception:
         return {}
 
 
 # ---------------------------------------------------------------- command
+def is_hdr(job):
+    """真 HDR 只看传输曲线：PQ(smpte2084) / HLG(arib-std-b67)。bt2020 广色域 + SDR 曲线不算。"""
+    return (job.get("color_transfer") or "").lower() in HDR_TRANSFERS
+
+
 def out_arg(path):
     """输出路径作为最后一个裸参数；文件名以 - 开头时 ffmpeg 会当选项，用 file: 前缀挡住。"""
     return "file:" + path if os.path.basename(path).startswith("-") else path
@@ -208,6 +217,10 @@ def build_command(job, cfg, out_path):
         vf.append(f"scale=-2:'min({cfg['resolution'][:-1]},ih)'")
     cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
 
+    hdr = is_hdr(job)
+    tone = hdr and bool(cfg.get("tonemap", True))
+    tenbit = job.get("pix_fmt") in TEN_BIT_PIXFMTS
+
     if preset == "anim":
         xp = f"log-level=error:pools={threads}:aq-mode=3:psy-rd=1.0:psy-rdoq=2.0:deblock=-1,-1"
         cmd += ["-c:v", "libx265", "-preset", "medium", "-crf", str(v),
@@ -223,13 +236,25 @@ def build_command(job, cfg, out_path):
             # x264 没有 x265 那种 pools 参数，低负载下直接限 threads
             cmd += ["-threads", str(threads)]
     else:  # fast：AMF 走驱动并行，不受线程池约束，低负载只体现为降优先级
+        # AMF 的 -profile 是数字且按位深校验：10-bit 源要给 Main10(2)，否则会告警再自行纠正
+        amf_profile = "2" if (tenbit and not tone) else "1"
         cmd += ["-c:v", "hevc_amf", "-rc", "cqp", "-qp_i", str(v), "-qp_p", str(v),
-                "-quality", "balanced", "-profile:v", "main", "-tag:v", "hvc1"]
+                "-quality", "balanced", "-profile:v", amf_profile, "-tag:v", "hvc1"]
 
-    tenbit = preset in ("movie", "anim") and job.get("pix_fmt") in TEN_BIT_PIXFMTS
-    if preset in ("movie", "anim", "compat"):
-        # 10-bit 源交给 x265 原样保留；x264/AMF 仍走 8-bit
-        vf.append("format=" + ("yuv420p10le" if tenbit else "yuv420p"))
+    if tone:
+        # HDR(PQ/HLG) → SDR：线性化 → 换 BT.709 原色 → hable 曲线压高光 → 回到 BT.709 电视范围
+        vf.append("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
+                  "tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+        cmd += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+    elif preset in ("movie", "anim", "compat"):
+        # 10-bit 源原样保留；x264 / 8-bit 源走 yuv420p
+        vf.append("format=" + ("yuv420p10le" if tenbit and preset != "compat" else "yuv420p"))
+        if hdr and tenbit and preset != "compat":
+            # 不做 tonemap 就老老实实把 HDR 参数带出去，播放器才按 HDR 渲染
+            cmd += ["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]
+    elif hdr and tenbit and preset == "fast":
+        cmd += ["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]
+
     if vf:
         cmd += ["-vf", ",".join(vf)]
 
@@ -287,6 +312,8 @@ def run_cli(argv):
                     help="视频里 AAC 音轨的码率（kbps），默认 160")
     ap.add_argument("--overwrite", action="store_true",
                     help="输出路径已存在时直接覆盖；默认自动改名成 xxx (1).mp4")
+    ap.add_argument("--no-tonemap", action="store_true",
+                    help="HDR 源不做 HDR→SDR 色调映射（默认会转成 BT.709 SDR，HDR 屏上不必开）")
     ap.add_argument("--full-load", action="store_true", help="关闭低负载限制")
     a = ap.parse_args(argv)
 
@@ -323,9 +350,11 @@ def run_cli(argv):
 
     job = {"path": a.input, "kind": kind, "preset": a.preset, "ext_out": ext,
            "has_audio": info.get("has_audio", False), "duration": info.get("duration", 0),
-           "size": info.get("size", 0)}
+           "size": info.get("size", 0),
+           "pix_fmt": info.get("pix_fmt", ""), "color_transfer": info.get("color_transfer", ""),
+           "color_primaries": info.get("color_primaries", "")}
     cfg = dict(DEFAULT_CFG, quality=a.quality, lowload=not a.full_load,
-               video_abitrate=a.abitrate, overwrite=a.overwrite)
+               video_abitrate=a.abitrate, overwrite=a.overwrite, tonemap=not a.no_tonemap)
     cmd = build_command(job, cfg, out)
     t0 = time.time()
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
@@ -507,6 +536,15 @@ class App:
                         command=self.on_aux).pack(side="left")
         ttk.Label(aux2, text="（默认自动改名，不覆盖）", style="Muted.TLabel").pack(side="left", padx=(6, 0))
 
+        aux3 = ttk.Frame(inner, style="Card.TFrame")
+        aux3.grid(row=4, column=0, columnspan=5, sticky="w", pady=(10, 0))
+        self.var_tm = tk.BooleanVar(value=bool(self.cfg.get("tonemap", True)))
+        ttk.Checkbutton(aux3, text="HDR→SDR 色调映射", variable=self.var_tm,
+                        command=self.on_aux).pack(side="left")
+        ttk.Label(aux3, text="HDR10 / HLG 源转成 BT.709 SDR（hable 曲线）；"
+                             "HDR 屏上看原片就别勾，改了只对后续任务生效",
+                  style="Muted.TLabel").pack(side="left", padx=(8, 0))
+
         # 队列
         listwrap = tk.Frame(self.root, bg="#ffffff", highlightthickness=1,
                             highlightbackground="#e6e9ef")
@@ -614,6 +652,7 @@ class App:
         except (ValueError, AttributeError):
             self.cfg["video_abitrate"] = 160
         self.cfg["overwrite"] = bool(self.var_ow.get())
+        self.cfg["tonemap"] = bool(self.var_tm.get())
         self.save_cfg()
         self.refresh_quality_label()
 
@@ -647,7 +686,7 @@ class App:
             # 先排队、后探测：探测要起 ffprobe，30 s 超时/个，放在 UI 线程里批量添加会冻界面
             job = {"path": f, "kind": kind, "status": "探测中", "out": None, "out_size": 0,
                    "size": size, "meta": "识别中…", "duration": 0, "has_audio": None,
-                   "pix_fmt": "", "progress": 0, "iid": None}
+                   "pix_fmt": "", "color_transfer": "", "color_primaries": "", "progress": 0, "iid": None}
             job["iid"] = self.tree.insert("", "end", values=(
                 os.path.basename(f), {"video": "视频", "audio": "音频", "image": "图片"}[kind],
                 "识别中…", human(size), "探测中", "-", "-"))
@@ -678,6 +717,8 @@ class App:
                 job["duration"] = info.get("duration", 0)
                 job["has_audio"] = info.get("has_audio")
                 job["pix_fmt"] = info.get("pix_fmt", "")
+                job["color_transfer"] = info.get("color_transfer", "")
+                job["color_primaries"] = info.get("color_primaries", "")
                 if job["kind"] == "video":
                     w, h = info.get("w"), info.get("h")
                     dims = f"{w}x{h}" if w and h else "分辨率未知"

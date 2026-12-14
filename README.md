@@ -48,7 +48,8 @@
 
 - **画质滑块即时生效**：拖动即写入配置并直接进 `-crf` / `-qp` / `-quality`，标签显示的就是实际参数。
 - **音轨只在明确无音轨时才丢**：探测失败或没装 ffprobe 时不会 `-an`，宁可让 ffmpeg 自己判断，产出不会静默无声。
-- **10-bit 源按 10-bit 压**（x265 预设）：`yuv420p10le` 原样保留；x264 兼容模式与 AMF 仍是 8-bit。真 HDR→SDR 的 tonemap 没有做，HDR 素材压完在 SDR 屏上仍可能偏灰。
+- **HDR 源默认转 SDR**：传输曲线是 PQ(smpte2084) / HLG 的片子，走 `zscale → tonemap=hable → BT.709` 链路转成 8-bit SDR，输出打上 bt709 标记（SDR 屏不会发灰）。HDR 屏上看原片就取消勾选「HDR→SDR 色调映射」（CLI `--no-tonemap`），此时按 10-bit 原样压并带上 bt2020/PQ 标记。
+- **10-bit 源按 10-bit 压**（x265 / AMF）：`yuv420p10le` 原样保留，AMF 走 Main10 profile；x264 兼容模式固定 8-bit。
 - **PNG 是无损**，不吃画质滑块，标签会如实写出来；**Opus 上限 256 kbps**，滑块拉到 320 时标签显示 `320→256`。
 - **关窗即收尾**：正在编码时关闭窗口，会先 kill ffmpeg、删半成品再退出，不留孤儿进程。
 - **添加文件先入队、后台探测**：批量拖入不再卡界面；探测期间就能点开始，时长未知时进度条停在 0%。
@@ -89,7 +90,9 @@ app\selftest_queue.py   走完整 GUI 队列的端到端自测（带断言与退
 tests\test_command.py   命令构造的离线单测（不需要 ffmpeg，不弹窗）
 bench\bench.py          压制基准矩阵，产出 bench\metrics\results.csv
 bench\validate.py       用交付工具复测同一组参数，与基准比对
-bench\clips\            测试素材（不进库，见 .gitignore）
+bench\clips\            真实测试素材（不进库，见 .gitignore）
+bench\samples\          可再分发的合成小样片（进库，bench 缺素材时自动回退）
+bench\make_samples.ps1  重新生成 bench\samples 的样片
 presets\                4 个 ShanaEncoder 预设备份
 docs\测试报告.md         VMAF / SSIM 实测数据与选型建议
 ```
@@ -106,12 +109,12 @@ cd app
 ## 自测
 
 ```powershell
-python -m unittest discover -s tests -v            # 命令构造单测：23 条，离线、不弹窗
+python -m unittest discover -s tests -v            # 命令构造单测：31 条，离线、不弹窗
 python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
 
-`bench\bench.py` 与 `bench\validate.py` 需要自备 10 秒 1080p 样片（`bench\clips\movie_jellyfish_1080p.mp4`、`anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外），并设好引擎路径：
+`bench\bench.py` 与 `bench\validate.py` 优先用 `bench\clips` 里的真实样片（10 秒 1080p，`movie_jellyfish_1080p.mp4` / `anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外）；没有就自动回退到仓库自带的 `bench\samples\`（ffmpeg 合成、6 秒 640×360），此时 CSV 写成 `results_samples.csv`，不会覆盖真实素材的基准数据。引擎与评测器：
 
 ```powershell
 $env:SHANA_FFMPEG = '...\ShanaEncoder\tools\x64\ShanaEncoder.sha'   # 基准引擎
@@ -119,12 +122,12 @@ $env:FFMPEG_EVAL  = '...\ffmpeg.exe'                                 # 带 libvm
 python bench\bench.py
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译 + 23 条单测 + `build.ps1` 语法解析。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译 + 31 条单测 + `build.ps1` 语法解析。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
 
 ## 已知边界
 
 - 仅 Windows：依赖 `CREATE_NO_WINDOW`、`BELOW_NORMAL_PRIORITY_CLASS`、`os.startfile`。
-- 10-bit 源按 10-bit 压，但**没有做 HDR→SDR 的 tonemap**，BT.2020/PQ 素材在 SDR 屏上会偏灰。
+- HDR→SDR 用固定 `hable` 曲线，没有做逐片调参；极端高光/霓虹素材可能出现轻微偏色，观感复核还需要真 HDR 素材和 HDR 屏（本机是 SDR 屏，只做了链路与标记验证）。
 
 ## 许可
 
