@@ -22,7 +22,7 @@ except Exception:
     HAS_DND = False
 
 APP_NAME = "轻压 MediaSqueeze"
-VERSION = "1.1"
+VERSION = "1.2"
 
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".flv",
              ".webm", ".m4v", ".mpg", ".mpeg", ".mts", ".rmvb"}
