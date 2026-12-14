@@ -104,6 +104,8 @@ bench\samples\          6 个可再分发的合成小样片（进库，bench 缺
 bench\make_samples.ps1  重新生成 bench\samples 的样片
 presets\                4 个 ShanaEncoder 预设备份
 docs\测试报告.md         VMAF / SSIM 实测数据与选型建议
+docs\screenshot.png     界面截图（README 首图）
+docs\hdr-curves.png     HDR 色调映射曲线对照图（测试报告引用）
 ```
 
 ## 打包
@@ -127,7 +129,7 @@ python scripts\smoke_exe.py                              # --selftest + 真压�
 发版不用在本机打包，走 `Build` 流水线（`.github\workflows\build.yml`，Actions 页手动 Run workflow）：
 
 1. 勾选分支 `main`，`attach_tag` 留空 → 只产出单文件 exe 存成 artifact（保留 30 天），可先下载试用。
-2. 确认没问题后，把 `app\app.py` 的 `VERSION` 对齐要发的版本、打 tag 并建 Release；再跑一次，`attach_tag` 填 `v1.2` 这样的 tag → 流水线校验 `VERSION` 与 tag 一致、打包、脱敏扫描、冒烟，最后把 `MediaSqueeze.exe` 挂到该 Release（`--clobber` 覆盖旧资产）。
+2. 确认没问题后，把 `app\app.py` 的 `VERSION` 对齐要发的版本、打 tag 并建 Release；再跑一次，`attach_tag` 填 `v1.3` 这样的 tag → 流水线校验 `VERSION` 与 tag 一致（预发布后缀不参与比较，`v1.3-beta` 只比 `1.3`）、打包、脱敏扫描、冒烟，最后把 `MediaSqueeze.exe` 挂到该 Release（`--clobber` 覆盖旧资产）。
 
 步骤摘要里会打印 exe 大小与 SHA256，发版说明直接抄。本机手工打包仍然可用，命令同上。
 
@@ -139,7 +141,7 @@ python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加�
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
 
-`bench\bench.py` 与 `bench\validate.py` 优先用 `bench\clips` 里的真实样片（10 秒 1080p，`movie_jellyfish_1080p.mp4` / `anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外）；没有就自动回退到仓库自带的 `bench\samples\`（ffmpeg 合成、640×360），此时 CSV 写成 `results_samples.csv`，不会覆盖真实素材的基准数据。引擎与评测器：
+`bench\bench.py` 与 `bench\validate.py` 优先用 `bench\clips` 里的真实样片（10 秒 1080p，`movie_jellyfish_1080p.mp4` / `anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外）；没有就自动回退到仓库自带的 `bench\samples\`（ffmpeg 合成、640×360）。这种情况下 `bench\bench.py` 把结果写成 `results_samples.csv`，不覆盖真实素材的 `results.csv`；`bench\validate.py` 只打印对比、不写 CSV。引擎与评测器：
 
 ```powershell
 $env:SHANA_FFMPEG = '...\ShanaEncoder\tools\x64\ShanaEncoder.sha'   # 基准引擎
