@@ -1,0 +1,92 @@
+name: Build
+
+# 手动触发：打单文件 exe，脱敏 + 冒烟，产物存 artifact；
+# 填了 attach_tag 就顺手挂到那个 Release 上，省掉本地打包再手传。
+on:
+  workflow_dispatch:
+    inputs:
+      attach_tag:
+        description: '把 exe 挂到这个 Release tag（如 v1.2）；留空只存 artifact'
+        required: false
+        default: ''
+
+permissions:
+  contents: write          # 上传 Release 资产需要写权限
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false   # 打包不能被打断一半
+
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'   # 与本地打包用的解释器同版本，省得两套结果
+
+      - name: 安装 ffmpeg
+        # selftest 与 CLI 冒烟都要真引擎；不装的话 main() 会在找引擎那步直接返回 2
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          ffmpeg -version | Select-Object -First 1
+
+      - name: 版本号与 tag 对得上（只在挂了 tag 时检查）
+        if: inputs.attach_tag != ''
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.attach_tag }}
+        run: |
+          $ver = (Select-String -Path app\app.py -Pattern '^VERSION = "([\d.]+)"').Matches.Groups[1].Value
+          $want = $env:TAG -replace '^v', ''
+          Write-Host "app.py VERSION=$ver  目标 tag=$env:TAG"
+          if ($ver -ne $want) {
+            Write-Host "::error::版本不一致：app.py 是 $ver，tag 是 $env:TAG。先改 VERSION 再发版。"
+            exit 1
+          }
+
+      - name: 打包（与本地同一条路径：build.ps1 + MediaSqueeze.spec）
+        shell: pwsh
+        run: .\app\build.ps1 -Python python
+
+      - name: 产物脱敏扫描
+        run: python scripts\check_no_local_paths.py MediaSqueeze.exe
+
+      - name: exe 冒烟（--selftest + 真压一段样片）
+        run: python scripts\smoke_exe.py
+
+      - name: 记录大小与哈希
+        shell: pwsh
+        run: |
+          $f = Get-Item MediaSqueeze.exe
+          $h = (Get-FileHash MediaSqueeze.exe -Algorithm SHA256).Hash.ToLower()
+          $line = "exe 大小 {0:N1} MB，SHA256 ``{1}``" -f ($f.Length / 1MB), $h
+          Write-Host $line
+          # 步骤摘要里留一份，发版时直接抄进 Release note
+          $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MediaSqueeze-exe
+          path: MediaSqueeze.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 挂到 Release（可选）
+        if: inputs.attach_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.attach_tag }}
+        run: |
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::Release $env:TAG 不存在，先在仓库里建好 Release（或改用不带 tag 的方式只存 artifact）"
+            exit 1
+          }
+          gh release upload $env:TAG MediaSqueeze.exe --clobber --repo $env:GITHUB_REPOSITORY
+          gh release view $env:TAG --repo $env:GITHUB_REPOSITORY

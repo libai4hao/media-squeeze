@@ -92,6 +92,9 @@ app\build.ps1           PyInstaller 打包（读 MediaSqueeze.spec，5.1 与 7 �
 app\MediaSqueeze.spec   打包配置，唯一一份
 app\selftest_queue.py   走完整 GUI 队列的端到端自测（带断言与退出码）
 tests\test_command.py   命令构造的离线单测（不需要 ffmpeg，不弹窗）
+tests\test_no_local_paths.py  脱敏扫描脚本自身的口径测试（误报/漏报两个方向）
+scripts\check_no_local_paths.py  脱敏扫描：源码按行、exe 按字节（含 UTF-16 字符串）
+scripts\smoke_exe.py    对打好的 exe 做 --selftest + 真压样片冒烟，退出码判成败
 bench\bench.py          压制基准矩阵，产出 bench\metrics\results.csv（用合成样片时写 results_samples.csv）
 bench\validate.py       用交付工具复测同一组参数，与基准比对
 bench\clips\            真实测试素材（不进库，见 .gitignore）
@@ -110,10 +113,26 @@ cd app
 
 脚本会按 `MediaSqueeze.spec` 建 `.venv`、装 pyinstaller 与 tkinterdnd2、打出单文件 exe 并复制到仓库根目录。`-Python` 可指定建 venv 用的解释器（默认 PATH 上的 `python`，须带 tkinter）。
 
+打完先过两道闸，与流水线用同一条命令：
+
+```powershell
+python scripts\check_no_local_paths.py MediaSqueeze.exe   # 产物里不许有本机路径
+python scripts\smoke_exe.py                              # --selftest + 真压一段样片
+```
+
+## 发版
+
+发版不用在本机打包，走 `Build` 流水线（`.github\workflows\build.yml`，Actions 页手动 Run workflow）：
+
+1. 勾选分支 `main`，`attach_tag` 留空 → 只产出单文件 exe 存成 artifact（保留 30 天），可先下载试用。
+2. 确认没问题后，把 `app\app.py` 的 `VERSION` 对齐要发的版本、打 tag 并建 Release；再跑一次，`attach_tag` 填 `v1.2` 这样的 tag → 流水线校验 `VERSION` 与 tag 一致、打包、脱敏扫描、冒烟，最后把 `MediaSqueeze.exe` 挂到该 Release（`--clobber` 覆盖旧资产）。
+
+步骤摘要里会打印 exe 大小与 SHA256，发版说明直接抄。本机手工打包仍然可用，命令同上。
+
 ## 自测
 
 ```powershell
-python -m unittest discover -s tests -v            # 命令构造单测：31 条，离线、不弹窗
+python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：34 条，离线、不弹窗
 python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
@@ -126,7 +145,7 @@ $env:FFMPEG_EVAL  = '...\ffmpeg.exe'                                 # 带 libvm
 python bench\bench.py
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 31 条单测 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 34 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
 
 ## 已知边界
 

@@ -31,10 +31,14 @@ jobs:
         # 扫进去既慢又会因为缓存目录不可写而误报，命令要和本机可复现的一致
         # 用 pwsh 而非默认 cmd：cmd 不剥单引号，排除用的正则会被整体当成字面量
         shell: pwsh
-        run: python -m compileall -q -x '(\\|/)(\.venv|build|dist)(\\|/)' app bench tests
+        run: python -m compileall -q -x '(\\|/)(\.venv|build|dist)(\\|/)' app bench tests scripts
 
       - name: 命令构造单测
         run: python -m unittest discover -s tests -v
+
+      - name: 本机路径扫描（源码与文档）
+        # 公开仓库的闸门：盘符路径、家目录一律挡掉
+        run: python scripts\check_no_local_paths.py .
 
       - name: PowerShell 脚本语法（全部 .ps1）
         shell: pwsh
