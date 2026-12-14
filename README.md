@@ -34,7 +34,7 @@
 
 其它开关：图片格式（webp / jpg / jxl / png）、音频格式（opus / aac / mp3）、限制分辨率（原始 / 1080p / 720p）、保留字幕（输出 MKV）、音轨码率（96 / 128 / 160 / 192 / 256 kbps，mp4 输出的 AAC 音轨）、同名成品直接覆盖、输出到（与源文件同目录 / 指定文件夹）。
 
-「打开输出目录」只在本次会话已经产出过成品时可用；还没有成品时点了不会发生任何事。
+「打开输出目录」优先跳到本次成品所在的文件夹；本次还没出过片时，如果选了「指定文件夹」就打开那个文件夹，两者都没有则不会有动作。
 
 ## 低负载模式
 
@@ -51,11 +51,11 @@
 - **画质滑块即时生效**：拖动即写入配置并直接进 `-crf` / `-qp` / `-quality`，标签显示的就是实际参数。
 - **音轨只在明确无音轨时才丢**：探测失败或没装 ffprobe 时不会 `-an`，宁可让 ffmpeg 自己判断，产出不会静默无声。
 - **HDR 源默认转 SDR**：传输曲线是 PQ(smpte2084) / HLG 的片子，走 `zscale → tonemap=hable → BT.709` 链路转成 8-bit SDR，输出打上 bt709 标记（SDR 屏不会发灰）。HDR 屏上看原片就取消勾选「HDR→SDR 色调映射」（CLI `--no-tonemap`），此时按 10-bit 原样压并带上 bt2020/PQ 标记。
-- **10-bit 源按 10-bit 压**（x265 / AMF）：`yuv420p10le` 原样保留，AMF 走 Main10 profile；x264 兼容模式固定 8-bit。
+- **10-bit 源按 10-bit 压**（x265 / AMF）：`yuv420p10le` 原样保留，AMF 走 Main10 profile；x264 兼容模式固定 8-bit。注意 HDR 源默认已转 SDR（8-bit），要保持 10-bit 得关掉上一条的映射。
 - **PNG 是无损**，不吃画质滑块，标签会如实写出来；**Opus 上限 256 kbps**，滑块拉到 320 时标签显示 `320→256`。
 - **关窗即收尾**：正在编码时关闭窗口，会先 kill ffmpeg、删半成品再退出，不留孤儿进程。
 - **添加文件先入队、后台探测**：批量拖入不再卡界面；探测期间就能点开始，时长未知时进度条停在 0%。
-- **视频音轨码率可调**：mp4 输出的 AAC 音轨默认 160 kbps，界面「音轨码率」可选 96 / 128 / 160 / 192 / 256（CLI 用 `--abitrate`）；音频预设的码率仍由画质滑块决定。
+- **视频音轨码率可调**：输出 mp4 时 AAC 音轨默认 160 kbps，界面「音轨码率」可选 96 / 128 / 160 / 192 / 256（CLI 用 `--abitrate`）；音频预设的码率仍由画质滑块决定，勾了「保留字幕」输出 MKV 时音轨仍旧原样 copy、不受这个下拉影响。
 - **同名成品默认不覆盖**：自动落到 `xxx (1).mp4`、`xxx (2).mp4`；勾上「同名成品直接覆盖」（CLI `--overwrite`）才写回原路径。
 - 低负载的任务间隔只加在任务之间，最后一个任务后不再等 3 秒。
 
@@ -68,6 +68,8 @@ MediaSqueeze.exe --cli ".\in\movie.mkv" -p movie -q 58 -o ".\out\movie_min.mp4"
 `-p` 可选 `movie` / `anim` / `compat` / `fast` / `audio` / `image`；`-q` 是 0~100 的滑块值（58 ≈ CRF 23）。默认低负载（8 线程 + 低优先级），加 `--full-load` 放开。返回 JSON（ok / 体积 / 耗时 / 完整命令），方便脚本批处理。
 
 `--abitrate 160` 控制 mp4 里 AAC 音轨的码率（kbps）；不给 `-o` 时默认输出到源文件旁边并自动避让同名文件，`--overwrite` 才覆盖。显式给了 `-o` 就按给定路径写（同名即覆盖）。
+
+`--no-tonemap` 关掉 HDR→SDR 映射：HDR 源会按 10-bit 原样压、带上 bt2020/PQ 标记，适合拿到 HDR 屏上播放的场合；默认是转成 SDR（见下节行为口径）。
 
 注意：`-p` 会被文件类型改写——视频文件给 `-p audio` 会按 `movie` 压，音频文件给 `-p movie` 会按 `audio` 压，不报错也不提示。
 
@@ -90,7 +92,7 @@ app\build.ps1           PyInstaller 打包（读 MediaSqueeze.spec，5.1 与 7 �
 app\MediaSqueeze.spec   打包配置，唯一一份
 app\selftest_queue.py   走完整 GUI 队列的端到端自测（带断言与退出码）
 tests\test_command.py   命令构造的离线单测（不需要 ffmpeg，不弹窗）
-bench\bench.py          压制基准矩阵，产出 bench\metrics\results.csv
+bench\bench.py          压制基准矩阵，产出 bench\metrics\results.csv（用合成样片时写 results_samples.csv）
 bench\validate.py       用交付工具复测同一组参数，与基准比对
 bench\clips\            真实测试素材（不进库，见 .gitignore）
 bench\samples\          可再分发的合成小样片（进库，bench 缺素材时自动回退）
@@ -124,7 +126,7 @@ $env:FFMPEG_EVAL  = '...\ffmpeg.exe'                                 # 带 libvm
 python bench\bench.py
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译 + 31 条单测 + `build.ps1` 语法解析。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 31 条单测 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
 
 ## 已知边界
 

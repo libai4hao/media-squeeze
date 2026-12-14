@@ -5,6 +5,11 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 同一分支连续推送只保留最新一次，省 runner，也避免旧结论干扰判断
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     # 只在 Windows 上跑：app.py 依赖 CREATE_NO_WINDOW / BELOW_NORMAL_PRIORITY_CLASS /
@@ -22,19 +27,29 @@ jobs:
           python-version: ${{ matrix.python }}
 
       - name: 语法编译（不依赖 ffmpeg / tkinter）
-        run: python -m compileall -q app bench tests
+        # 排除 .venv / build / dist：本机打过包时这几个目录里全是第三方代码，
+        # 扫进去既慢又会因为缓存目录不可写而误报，命令要和本机可复现的一致
+        # 用 pwsh 而非默认 cmd：cmd 不剥单引号，排除用的正则会被整体当成字面量
+        shell: pwsh
+        run: python -m compileall -q -x '(\\|/)(\.venv|build|dist)(\\|/)' app bench tests
 
       - name: 命令构造单测
         run: python -m unittest discover -s tests -v
 
-      - name: 打包脚本语法
+      - name: PowerShell 脚本语法（全部 .ps1）
         shell: pwsh
         run: |
-          $errors = $null
-          [void][System.Management.Automation.Language.Parser]::ParseFile(
-            (Join-Path $PWD 'app/build.ps1'), [ref]$null, [ref]$errors)
-          if ($errors) {
-            $errors | ForEach-Object { Write-Host "::error::$_" }
-            exit 1
+          $scripts = Get-ChildItem -Path $PWD -Recurse -Filter *.ps1 |
+            Where-Object { $_.FullName -notmatch '\\(\.venv|build|dist)\\' }
+          if (-not $scripts) { Write-Host '::error::没找到任何 .ps1'; exit 1 }
+          $bad = 0
+          foreach ($s in $scripts) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($s.FullName, [ref]$null, [ref]$errors)
+            if ($errors) {
+              $bad++
+              $errors | ForEach-Object { Write-Host ("::error file={0}::{1}" -f $s.Name, $_) }
+            }
           }
-          Write-Host 'build.ps1 语法 OK'
+          Write-Host ("已检查 {0} 个脚本，失败 {1} 个" -f $scripts.Count, $bad)
+          if ($bad -gt 0) { exit 1 }
