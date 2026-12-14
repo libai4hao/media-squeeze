@@ -63,7 +63,7 @@ CFG_PATH = os.path.join(app_dir(), "config.json")
 DEFAULT_CFG = {
     "preset": "movie", "quality": 58, "outmode": "same", "outdir": "",
     "lowload": True, "threads": 8, "resolution": "原始", "subs": False,
-    "image_fmt": "webp", "audio_fmt": "opus",
+    "image_fmt": "webp", "audio_fmt": "opus", "video_abitrate": 160, "overwrite": False,
 }
 
 # ---------------------------------------------------------------- presets
@@ -156,6 +156,18 @@ def out_arg(path):
     return "file:" + path if os.path.basename(path).startswith("-") else path
 
 
+def unique_path(folder, base, ext, overwrite=False):
+    """成品路径。overwrite=False 时同名就退到 xxx (1).mp4，绝不悄悄盖掉已有文件。"""
+    out = os.path.join(folder, base + ext)
+    if overwrite:
+        return out
+    n = 1
+    while os.path.exists(out):
+        out = os.path.join(folder, f"{base} ({n}){ext}")
+        n += 1
+    return out
+
+
 def build_command(job, cfg, out_path):
     preset = job["preset"]
     q = cfg["quality"]
@@ -168,9 +180,6 @@ def build_command(job, cfg, out_path):
 
     if job["kind"] == "image":
         fmt = cfg.get("image_fmt", "webp")
-        resize = ""
-        if cfg.get("resolution") == "长边 2560":
-            resize = "scale='min(iw,2560)':'min(ih,2560)':force_original_aspect_ratio=decrease"
         if fmt == "webp":
             cmd += ["-c:v", "libwebp", "-quality", str(v), "-compression_level", "6", "-preset", "photo"]
         elif fmt == "jxl":
@@ -179,8 +188,6 @@ def build_command(job, cfg, out_path):
             cmd += ["-c:v", "png", "-compression_level", "9"]
         else:
             cmd += ["-c:v", "mjpeg", "-q:v", str(max(2, min(10, int((100 - v) / 6) + 2)))]
-        if resize:
-            cmd += ["-vf", resize]
         cmd += ["-frames:v", "1", out_arg(out_path)]
         return cmd
 
@@ -231,7 +238,8 @@ def build_command(job, cfg, out_path):
     if job.get("has_audio") is False:
         cmd += ["-an"]
     elif job["ext_out"] == ".mp4":
-        cmd += ["-c:a", "aac", "-b:a", "160k"]
+        abr = int(cfg.get("video_abitrate") or 160)
+        cmd += ["-c:a", "aac", "-b:a", f"{abr}k"]
     else:
         cmd += ["-c:a", "copy"]
 
@@ -275,6 +283,10 @@ def run_cli(argv):
     ap.add_argument("-o", "--out")
     ap.add_argument("-p", "--preset", default="movie", choices=list(PRESETS))
     ap.add_argument("-q", "--quality", type=int, default=58)
+    ap.add_argument("--abitrate", type=int, default=DEFAULT_CFG["video_abitrate"],
+                    help="视频里 AAC 音轨的码率（kbps），默认 160")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="输出路径已存在时直接覆盖；默认自动改名成 xxx (1).mp4")
     ap.add_argument("--full-load", action="store_true", help="关闭低负载限制")
     a = ap.parse_args(argv)
 
@@ -302,12 +314,18 @@ def run_cli(argv):
         ext = {"aac": ".m4a", "mp3": ".mp3"}.get(DEFAULT_CFG["audio_fmt"], ".opus")
     else:
         ext = "." + DEFAULT_CFG["image_fmt"].replace("jpg", "jpeg")
-    out = a.out or os.path.splitext(a.input)[0] + "_min" + ext
+    out = a.out
+    if not out:
+        # 显式给了 -o 就按它来；自动命名时默认避开已有文件，--overwrite 才覆盖
+        stem = os.path.splitext(os.path.basename(a.input))[0] + "_min"
+        folder = os.path.dirname(a.input)
+        out = unique_path(folder or ".", stem, ext, overwrite=a.overwrite)
 
     job = {"path": a.input, "kind": kind, "preset": a.preset, "ext_out": ext,
            "has_audio": info.get("has_audio", False), "duration": info.get("duration", 0),
            "size": info.get("size", 0)}
-    cfg = dict(DEFAULT_CFG, quality=a.quality, lowload=not a.full_load)
+    cfg = dict(DEFAULT_CFG, quality=a.quality, lowload=not a.full_load,
+               video_abitrate=a.abitrate, overwrite=a.overwrite)
     cmd = build_command(job, cfg, out)
     t0 = time.time()
     p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
@@ -474,6 +492,21 @@ class App:
         ttk.Checkbutton(aux, text="保留字幕（输出 MKV）", variable=self.var_subs,
                         command=self.on_aux).pack(side="left")
 
+        aux2 = ttk.Frame(inner, style="Card.TFrame")
+        aux2.grid(row=3, column=0, columnspan=5, sticky="w", pady=(10, 0))
+        ttk.Label(aux2, text="音轨码率", style="Card.TLabel").pack(side="left")
+        self.var_abr = tk.StringVar(value=str(self.cfg.get("video_abitrate", 160)))
+        cbo_abr = ttk.Combobox(aux2, textvariable=self.var_abr, state="readonly", width=8,
+                               values=["96", "128", "160", "192", "256"])
+        cbo_abr.pack(side="left", padx=(8, 18))
+        cbo_abr.bind("<<ComboboxSelected>>", lambda e: self.on_aux())
+        ttk.Label(aux2, text="视频里 AAC 音轨的码率；音频预设的码率仍由画质滑块决定",
+                  style="Muted.TLabel").pack(side="left", padx=(0, 18))
+        self.var_ow = tk.BooleanVar(value=bool(self.cfg.get("overwrite", False)))
+        ttk.Checkbutton(aux2, text="同名成品直接覆盖", variable=self.var_ow,
+                        command=self.on_aux).pack(side="left")
+        ttk.Label(aux2, text="（默认自动改名，不覆盖）", style="Muted.TLabel").pack(side="left", padx=(6, 0))
+
         # 队列
         listwrap = tk.Frame(self.root, bg="#ffffff", highlightthickness=1,
                             highlightbackground="#e6e9ef")
@@ -576,6 +609,11 @@ class App:
         self.cfg["audio_fmt"] = self.var_audiofmt.get()
         self.cfg["resolution"] = self.var_res.get()
         self.cfg["subs"] = bool(self.var_subs.get())
+        try:
+            self.cfg["video_abitrate"] = int(self.var_abr.get())
+        except (ValueError, AttributeError):
+            self.cfg["video_abitrate"] = 160
+        self.cfg["overwrite"] = bool(self.var_ow.get())
         self.save_cfg()
         self.refresh_quality_label()
 
@@ -776,12 +814,7 @@ class App:
         if self.cfg.get("outmode") == "dir" and self.cfg.get("outdir"):
             folder = self.cfg["outdir"]
         os.makedirs(folder, exist_ok=True)
-        out = os.path.join(folder, base + ext)
-        n = 1
-        while os.path.exists(out):
-            out = os.path.join(folder, f"{base} ({n}){ext}")
-            n += 1
-        return out
+        return unique_path(folder, base, ext, bool(self.cfg.get("overwrite")))
 
     def run_queue(self, jobs, preset_key):
         done = failed = skipped = 0

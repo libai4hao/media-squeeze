@@ -30,7 +30,7 @@
 
 画质滑块：视频对应 CRF 18~30（越小画质越高），硬件对应 QP 20~32，图片对应质量 55~95，音频对应 64~320 kbps。
 
-其它开关：图片格式（webp / jpg / jxl / png）、音频格式（opus / aac / mp3）、限制分辨率（原始 / 1080p / 720p）、保留字幕（输出 MKV）、输出到（与源文件同目录 / 指定文件夹）。
+其它开关：图片格式（webp / jpg / jxl / png）、音频格式（opus / aac / mp3）、限制分辨率（原始 / 1080p / 720p）、保留字幕（输出 MKV）、音轨码率（96 / 128 / 160 / 192 / 256 kbps，mp4 输出的 AAC 音轨）、同名成品直接覆盖、输出到（与源文件同目录 / 指定文件夹）。
 
 「打开输出目录」只在本次会话已经产出过成品时可用；还没有成品时点了不会发生任何事。
 
@@ -52,6 +52,8 @@
 - **PNG 是无损**，不吃画质滑块，标签会如实写出来；**Opus 上限 256 kbps**，滑块拉到 320 时标签显示 `320→256`。
 - **关窗即收尾**：正在编码时关闭窗口，会先 kill ffmpeg、删半成品再退出，不留孤儿进程。
 - **添加文件先入队、后台探测**：批量拖入不再卡界面；探测期间就能点开始，时长未知时进度条停在 0%。
+- **视频音轨码率可调**：mp4 输出的 AAC 音轨默认 160 kbps，界面「音轨码率」可选 96 / 128 / 160 / 192 / 256（CLI 用 `--abitrate`）；音频预设的码率仍由画质滑块决定。
+- **同名成品默认不覆盖**：自动落到 `xxx (1).mp4`、`xxx (2).mp4`；勾上「同名成品直接覆盖」（CLI `--overwrite`）才写回原路径。
 - 低负载的任务间隔只加在任务之间，最后一个任务后不再等 3 秒。
 
 ## 命令行
@@ -62,7 +64,9 @@ MediaSqueeze.exe --cli ".\in\movie.mkv" -p movie -q 58 -o ".\out\movie_min.mp4"
 
 `-p` 可选 `movie` / `anim` / `compat` / `fast` / `audio` / `image`；`-q` 是 0~100 的滑块值（58 ≈ CRF 23）。默认低负载（8 线程 + 低优先级），加 `--full-load` 放开。返回 JSON（ok / 体积 / 耗时 / 完整命令），方便脚本批处理。
 
-注意：`-p` 会被文件类型改写——视频文件给 `-p audio` 会按 `movie` 压，音频文件给 `-p movie` 会按 `audio` 压，不报错也不提示。想控制视频音轨请用界面里的容器规则（mp4 → AAC 160 kbps，其余 copy）。
+`--abitrate 160` 控制 mp4 里 AAC 音轨的码率（kbps）；不给 `-o` 时默认输出到源文件旁边并自动避让同名文件，`--overwrite` 才覆盖。显式给了 `-o` 就按给定路径写（同名即覆盖）。
+
+注意：`-p` 会被文件类型改写——视频文件给 `-p audio` 会按 `movie` 压，音频文件给 `-p movie` 会按 `audio` 压，不报错也不提示。
 
 ## ffmpeg 从哪来
 
@@ -102,7 +106,7 @@ cd app
 ## 自测
 
 ```powershell
-python -m unittest discover -s tests -v            # 命令构造单测：18 条，离线、不弹窗
+python -m unittest discover -s tests -v            # 命令构造单测：23 条，离线、不弹窗
 python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
@@ -115,14 +119,12 @@ $env:FFMPEG_EVAL  = '...\ffmpeg.exe'                                 # 带 libvm
 python bench\bench.py
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译 + 18 条单测 + `build.ps1` 语法解析。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译 + 23 条单测 + `build.ps1` 语法解析。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
 
 ## 已知边界
 
 - 仅 Windows：依赖 `CREATE_NO_WINDOW`、`BELOW_NORMAL_PRIORITY_CLASS`、`os.startfile`。
 - 10-bit 源按 10-bit 压，但**没有做 HDR→SDR 的 tonemap**，BT.2020/PQ 素材在 SDR 屏上会偏灰。
-- `长边 2560` 这条缩放分支还没接到界面（分辨率下拉只有 原始 / 1080p / 720p）。
-- 同名成品不覆盖，依次落到 `xxx (1).mp4`、`xxx (2).mp4`。
 
 ## 许可
 

@@ -6,7 +6,9 @@
 import contextlib
 import io
 import os
+import shutil
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -120,6 +122,39 @@ class PathTest(unittest.TestCase):
     def test_normal_path_untouched(self):
         cmd = A.build_command(JOB_V, CFG, OUT)
         self.assertEqual(cmd[-1], OUT)
+
+
+class AudioBitrateTest(unittest.TestCase):
+    def test_default_160(self):
+        cmd = A.build_command(JOB_V, CFG, OUT)
+        self.assertEqual(cmd[cmd.index("-b:a") + 1], "160k")
+
+    def test_configurable(self):
+        """视频里的 AAC 音轨码率要能被界面/CLI 改，不能再写死"""
+        cmd = A.build_command(JOB_V, dict(CFG, video_abitrate=256), OUT)
+        self.assertEqual(cmd[cmd.index("-b:a") + 1], "256k")
+
+    def test_no_audio_skips_bitrate(self):
+        cmd = A.build_command(dict(JOB_V, has_audio=False), dict(CFG, video_abitrate=256), OUT)
+        self.assertIn("-an", cmd)
+        self.assertNotIn("-b:a", cmd)
+
+
+class OverwriteTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.existing = os.path.join(self.dir, "a_min.mp4")
+        open(self.existing, "w").close()
+
+    def test_default_renames(self):
+        out = A.unique_path(self.dir, "a_min", ".mp4", overwrite=False)
+        self.assertTrue(out.endswith("a_min (1).mp4"))
+        self.assertTrue(os.path.exists(self.existing))
+
+    def test_overwrite_hits_same_path(self):
+        out = A.unique_path(self.dir, "a_min", ".mp4", overwrite=True)
+        self.assertEqual(out, self.existing)
 
 
 class CliTest(unittest.TestCase):
