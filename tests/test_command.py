@@ -1,0 +1,141 @@
+# -*- coding: utf-8 -*-
+"""命令构造的离线单测：这层是纯函数，最该被钉住。
+
+跑法（仓库根目录）：python -m unittest discover -s tests -v
+"""
+import contextlib
+import io
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(os.path.dirname(HERE), "app"))
+
+import app as A  # noqa: E402
+
+JOB_V = {"path": os.path.join("sample", "a.mp4"), "kind": "video", "preset": "movie",
+         "ext_out": ".mp4", "has_audio": True, "pix_fmt": "yuv420p"}
+CFG = dict(A.DEFAULT_CFG)
+OUT = os.path.join("sample", "a_min.mp4")
+
+
+def crf_of(cmd):
+    return cmd[cmd.index("-crf") + 1]
+
+
+class QualityTest(unittest.TestCase):
+    def test_slider_reaches_crf(self):
+        """画质滑块必须真的落到 -crf 上（v1.0 的 P0：只改标签不改命令）"""
+        self.assertEqual(crf_of(A.build_command(JOB_V, dict(CFG, quality=90), OUT)), "19")
+        self.assertEqual(crf_of(A.build_command(JOB_V, dict(CFG, quality=58), OUT)), "23")
+        self.assertEqual(crf_of(A.build_command(JOB_V, dict(CFG, quality=0), OUT)), "30")
+
+    def test_monotonic(self):
+        """滑块越大，CRF 必须越小（画质越高）"""
+        vals = [A.quality_value("movie", q) for q in range(0, 101, 5)]
+        self.assertEqual(vals, sorted(vals, reverse=True))
+        self.assertEqual(A.quality_value("movie", 0), 30)
+        self.assertEqual(A.quality_value("movie", 100), 18)
+
+    def test_image_quality_maps_to_encoder(self):
+        job = {"path": "a.png", "kind": "image", "preset": "image", "ext_out": ".webp"}
+        cmd = A.build_command(job, dict(CFG, quality=100, image_fmt="webp"), "o.webp")
+        self.assertEqual(cmd[cmd.index("-quality") + 1], "95")
+
+    def test_png_ignores_quality(self):
+        """PNG 是无损，命令里不该出现假的 -quality"""
+        job = {"path": "a.png", "kind": "image", "preset": "image", "ext_out": ".png"}
+        cmd = A.build_command(job, dict(CFG, quality=10, image_fmt="png"), "o.png")
+        self.assertNotIn("-quality", cmd)
+
+
+class AudioTest(unittest.TestCase):
+    def test_unknown_audio_is_not_muted(self):
+        """探测失败（has_audio=None）时不能静默 -an，否则产出无声"""
+        job = dict(JOB_V, has_audio=None)
+        cmd = A.build_command(job, CFG, OUT)
+        self.assertNotIn("-an", cmd)
+        self.assertIn("0:a:0?", cmd)
+
+    def test_no_audio_still_muted(self):
+        job = dict(JOB_V, has_audio=False)
+        self.assertIn("-an", A.build_command(job, CFG, OUT))
+
+    def test_mp4_audio_transcodes_to_aac(self):
+        cmd = A.build_command(JOB_V, CFG, OUT)
+        self.assertEqual(cmd[cmd.index("-c:a") + 1], "aac")
+
+    def test_mkv_audio_copied(self):
+        job = dict(JOB_V, ext_out=".mkv", subs=True)
+        cmd = A.build_command(job, CFG, os.path.join("sample", "a_min.mkv"))
+        self.assertEqual(cmd[cmd.index("-c:a") + 1], "copy")
+
+    def test_audio_preset_ignores_video_audio_fmt(self):
+        """「音频格式」下拉只该影响音频预设，不该越权改视频音轨"""
+        cmd = A.build_command(JOB_V, dict(CFG, audio_fmt="opus"), OUT)
+        self.assertEqual(cmd[cmd.index("-c:a") + 1], "aac")
+
+    def test_opus_cap(self):
+        job = {"path": "a.flac", "kind": "audio", "preset": "audio", "ext_out": ".opus"}
+        cmd = A.build_command(job, dict(CFG, quality=100, audio_fmt="opus"), "o.opus")
+        self.assertEqual(cmd[cmd.index("-b:a") + 1], "256k")
+
+
+class CodecTest(unittest.TestCase):
+    def test_tenbit_kept_for_x265(self):
+        job = dict(JOB_V, pix_fmt="yuv420p10le")
+        cmd = A.build_command(job, CFG, OUT)
+        self.assertEqual(cmd[cmd.index("-vf") + 1], "format=yuv420p10le")
+
+    def test_tenbit_downcast_for_x264(self):
+        job = dict(JOB_V, preset="compat", pix_fmt="yuv420p10le")
+        cmd = A.build_command(job, CFG, OUT)
+        self.assertIn("format=yuv420p", cmd)
+
+    def test_lowload_limits_threads(self):
+        cmd = A.build_command(JOB_V, dict(CFG, lowload=True, threads=8), OUT)
+        self.assertIn("pools=8", cmd[cmd.index("-x265-params") + 1])
+        cmd = A.build_command(dict(JOB_V, preset="compat"), dict(CFG, lowload=True), OUT)
+        self.assertEqual(cmd[cmd.index("-threads") + 1], "8")
+
+    def test_full_load_has_no_thread_cap(self):
+        cmd = A.build_command(dict(JOB_V, preset="compat"), dict(CFG, lowload=False), OUT)
+        self.assertNotIn("-threads", cmd)
+
+    def test_subtitle_map_only_for_mkv(self):
+        job = dict(JOB_V, ext_out=".mkv", subs=True)
+        self.assertIn("0:s?", A.build_command(job, CFG, "o.mkv"))
+        job = dict(JOB_V, ext_out=".mp4", subs=True)
+        self.assertNotIn("0:s?", A.build_command(job, CFG, OUT))
+
+
+class PathTest(unittest.TestCase):
+    def test_dash_filename_guarded(self):
+        """文件名以 - 开头时，输出不能被 ffmpeg 当选项"""
+        job = {"path": "-a.png", "kind": "image", "preset": "image", "ext_out": ".webp"}
+        cmd = A.build_command(job, dict(CFG, image_fmt="webp"), os.path.join("sample", "-a_min.webp"))
+        self.assertTrue(cmd[-1].startswith("file:"))
+
+    def test_normal_path_untouched(self):
+        cmd = A.build_command(JOB_V, CFG, OUT)
+        self.assertEqual(cmd[-1], OUT)
+
+
+class CliTest(unittest.TestCase):
+    def test_missing_ffmpeg_returns_2(self):
+        """没装 ffmpeg 时 CLI 要给可判读的结果，不能摊成 NoneType 异常"""
+        saved = A.FFMPEG
+        A.FFMPEG = None
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                rc = A.run_cli([os.path.join("sample", "a.png"), "-p", "image"])
+        finally:
+            A.FFMPEG = saved
+        self.assertEqual(rc, 2)
+        self.assertIn("ffmpeg", buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

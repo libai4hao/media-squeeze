@@ -1,0 +1,15 @@
+# 打包与运行时产物
+.venv/
+dist/
+build/
+*.spec.bak
+__pycache__/
+*.pyc
+*.exe
+
+# 本机配置（含上次输出目录）
+config.json
+
+# 测试素材与产物（体积大，只在本地保留）
+bench/clips/
+bench/out/

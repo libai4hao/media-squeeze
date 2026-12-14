@@ -1,0 +1,129 @@
+# 轻压 MediaSqueeze
+
+[![CI](https://github.com/libai4hao/media-squeeze/actions/workflows/ci.yml/badge.svg)](https://github.com/libai4hao/media-squeeze/actions/workflows/ci.yml)
+
+一个简洁的音视频 / 图片压缩 GUI：拖进来、选预设、点开始。底层是 ffmpeg，参数按实测结论调过（见 `docs/测试报告.md`）。
+
+纯本地工具：不联网、不收集任何数据，压完的东西只留在你自己的磁盘上。
+
+## 用法
+
+1. 运行 `MediaSqueeze.exe`（单文件，免安装），或 `python app\app.py`。
+2. 把视频 / 音频 / 图片（或整个文件夹，只扫第一层）拖进窗口。
+3. 选预设、拖画质滑块，点「开始压制」。
+4. 输出默认落在源文件旁边，文件名加 `_min`；也可指定输出文件夹。
+
+双击任务行：成功的直接播放成品，**失败的弹出 ffmpeg 最后的错误输出**。「打开输出目录」跳到成品位置。
+
+## 预设
+
+| 预设 | 编码器 | 基准参数（`presets\` 备份） | App 默认（滑块 58） | 适合 |
+|---|---|---|---|---|
+| 电影 / 真人 | x265 | CRF 23 · medium · aq-mode 2 | CRF 23 | 实拍电影、剧集，收藏级 |
+| 动漫 / 番剧 | x265 | CRF 23 · medium · tune animation · psy 调优 | CRF 23 | 线条、平涂、渐变天空 |
+| 兼容模式 | x264 | CRF 20 · medium · High profile | CRF 23 | 老电视、老手机、剪辑软件 |
+| 硬件极速 | AMD HEVC | QP 24 · balanced | QP 25 | 批量出片，速度约 9 倍 |
+| 音频 | Opus / AAC / MP3 | — | 160 kbps | 提取、压轨 |
+| 图片 | WebP / JPEG / JXL / PNG | — | 质量 78 | 截图、照片、封面 |
+
+「基准参数」是 `presets\` 下 4 份 ShanaEncoder 备份里的值，`docs/测试报告.md` 的实测数据就是按它跑的；App 的实际参数由滑块算出来，默认滑块 58 时是三行标注的 CRF 23 / QP 25 / 质量 78，与基准那几行差一档属正常（照实测结论，CRF 23 是画质与体积的平衡点）。
+
+画质滑块：视频对应 CRF 18~30（越小画质越高），硬件对应 QP 20~32，图片对应质量 55~95，音频对应 64~320 kbps。
+
+其它开关：图片格式（webp / jpg / jxl / png）、音频格式（opus / aac / mp3）、限制分辨率（原始 / 1080p / 720p）、保留字幕（输出 MKV）、输出到（与源文件同目录 / 指定文件夹）。
+
+「打开输出目录」只在本次会话已经产出过成品时可用；还没有成品时点了不会发生任何事。
+
+## 低负载模式
+
+默认开启，针对「长时间挂机 + 整机高负载有断电风险」的机器：
+
+- 进程优先级降到 Below Normal；
+- x265 / x264 线程池限制 8 线程；
+- 每个任务之间停 3 秒散热。
+
+关掉后恢复满线程，速度快一些，但整机功耗和温度会上去。注意：硬件编码（AMD AMF）走驱动自身的并行，不受线程池限制。
+
+## 行为口径（v1.1）
+
+- **画质滑块即时生效**：拖动即写入配置并直接进 `-crf` / `-qp` / `-quality`，标签显示的就是实际参数。
+- **音轨只在明确无音轨时才丢**：探测失败或没装 ffprobe 时不会 `-an`，宁可让 ffmpeg 自己判断，产出不会静默无声。
+- **10-bit 源按 10-bit 压**（x265 预设）：`yuv420p10le` 原样保留；x264 兼容模式与 AMF 仍是 8-bit。真 HDR→SDR 的 tonemap 没有做，HDR 素材压完在 SDR 屏上仍可能偏灰。
+- **PNG 是无损**，不吃画质滑块，标签会如实写出来；**Opus 上限 256 kbps**，滑块拉到 320 时标签显示 `320→256`。
+- **关窗即收尾**：正在编码时关闭窗口，会先 kill ffmpeg、删半成品再退出，不留孤儿进程。
+- **添加文件先入队、后台探测**：批量拖入不再卡界面；探测期间就能点开始，时长未知时进度条停在 0%。
+- 低负载的任务间隔只加在任务之间，最后一个任务后不再等 3 秒。
+
+## 命令行
+
+```powershell
+MediaSqueeze.exe --cli ".\in\movie.mkv" -p movie -q 58 -o ".\out\movie_min.mp4"
+```
+
+`-p` 可选 `movie` / `anim` / `compat` / `fast` / `audio` / `image`；`-q` 是 0~100 的滑块值（58 ≈ CRF 23）。默认低负载（8 线程 + 低优先级），加 `--full-load` 放开。返回 JSON（ok / 体积 / 耗时 / 完整命令），方便脚本批处理。
+
+注意：`-p` 会被文件类型改写——视频文件给 `-p audio` 会按 `movie` 压，音频文件给 `-p movie` 会按 `audio` 压，不报错也不提示。想控制视频音轨请用界面里的容器规则（mp4 → AAC 160 kbps，其余 copy）。
+
+## ffmpeg 从哪来
+
+按以下顺序查找，找到第一个就用：
+
+1. 程序目录下 `tools\ffmpeg.exe`（推荐，和 exe 放一起）
+2. 程序目录下 `ffmpeg.exe`
+3. 环境变量 `FFMPEG_PATH` / `FFPROBE_PATH` 指向的完整路径
+4. 系统 PATH
+
+需要 `libx265`、`libx264`、`hevc_amf`、`libwebp`、`libjxl`、`libopus`、`libmp3lame`。gyan.dev 的 full build 全部具备（MP3 预设依赖 `libmp3lame`，缺了会直接失败）。
+
+## 目录
+
+```
+app\app.py              GUI + CLI 单文件（Python 3.11+，CI 覆盖 3.11 / 3.13；tkinter / tkinterdnd2 可选）
+app\build.ps1           PyInstaller 打包（读 MediaSqueeze.spec，5.1 与 7 通用）
+app\MediaSqueeze.spec   打包配置，唯一一份
+app\selftest_queue.py   走完整 GUI 队列的端到端自测（带断言与退出码）
+tests\test_command.py   命令构造的离线单测（不需要 ffmpeg，不弹窗）
+bench\bench.py          压制基准矩阵，产出 bench\metrics\results.csv
+bench\validate.py       用交付工具复测同一组参数，与基准比对
+bench\clips\            测试素材（不进库，见 .gitignore）
+presets\                4 个 ShanaEncoder 预设备份
+docs\测试报告.md         VMAF / SSIM 实测数据与选型建议
+```
+
+## 打包
+
+```powershell
+cd app
+.\build.ps1
+```
+
+脚本会按 `MediaSqueeze.spec` 建 `.venv`、装 pyinstaller 与 tkinterdnd2、打出单文件 exe 并复制到仓库根目录。`-Python` 可指定建 venv 用的解释器（默认 PATH 上的 `python`，须带 tkinter）。
+
+## 自测
+
+```powershell
+python -m unittest discover -s tests -v            # 命令构造单测：18 条，离线、不弹窗
+python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
+python app\app.py --selftest                       # 起窗后立即自检退出
+```
+
+`bench\bench.py` 与 `bench\validate.py` 需要自备 10 秒 1080p 样片（`bench\clips\movie_jellyfish_1080p.mp4`、`anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外），并设好引擎路径：
+
+```powershell
+$env:SHANA_FFMPEG = '...\ShanaEncoder\tools\x64\ShanaEncoder.sha'   # 基准引擎
+$env:FFMPEG_EVAL  = '...\ffmpeg.exe'                                 # 带 libvmaf，算 VMAF/SSIM
+python bench\bench.py
+```
+
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译 + 18 条单测 + `build.ps1` 语法解析。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑。
+
+## 已知边界
+
+- 仅 Windows：依赖 `CREATE_NO_WINDOW`、`BELOW_NORMAL_PRIORITY_CLASS`、`os.startfile`。
+- 10-bit 源按 10-bit 压，但**没有做 HDR→SDR 的 tonemap**，BT.2020/PQ 素材在 SDR 屏上会偏灰。
+- `长边 2560` 这条缩放分支还没接到界面（分辨率下拉只有 原始 / 1080p / 720p）。
+- 同名成品不覆盖，依次落到 `xxx (1).mp4`、`xxx (2).mp4`。
+
+## 许可
+
+MIT，见 `LICENSE`。

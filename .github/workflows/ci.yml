@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    # 只在 Windows 上跑：app.py 依赖 CREATE_NO_WINDOW / BELOW_NORMAL_PRIORITY_CLASS /
+    # os.startfile，ubuntu 上连 tkinter 都要额外装，跑起来不代表用户环境
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: 语法编译（不依赖 ffmpeg / tkinter）
+        run: python -m compileall -q app bench tests
+
+      - name: 命令构造单测
+        run: python -m unittest discover -s tests -v
+
+      - name: 打包脚本语法
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Join-Path $PWD 'app/build.ps1'), [ref]$null, [ref]$errors)
+          if ($errors) {
+            $errors | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+          Write-Host 'build.ps1 语法 OK'
