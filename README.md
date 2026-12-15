@@ -138,7 +138,7 @@ python scripts\smoke_exe.py                              # --selftest + 真压�
 ## 自测
 
 ```powershell
-python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：50 条，离线、不弹窗
+python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：53 条，离线、不弹窗
 python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
@@ -154,7 +154,7 @@ python bench\bench.py
 python bench\stress.py     # 压力片段：暗场色带 / 胶片颗粒 / 快速横摇
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 50 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 53 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
 
 ## 已知边界
 

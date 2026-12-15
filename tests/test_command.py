@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(HERE), "app"))
@@ -235,6 +236,58 @@ class CliTest(unittest.TestCase):
         self.assertIn("FFMPEG_PATH", t)
         self.assertIn("PATH", t)
         self.assertIn("full", t)      # 得说清下 full 版，essentials 缺编码器
+
+    def test_prompt_declined_does_not_open_browser(self):
+        """点「否」只退出、不跳转；弹窗失败也不能把程序带崩"""
+        asked, opened = [], []
+
+        class FakeBox:
+            @staticmethod
+            def askyesno(title, msg):
+                asked.append(msg)
+                return False
+
+        class FakeBrowser:
+            @staticmethod
+            def open(url):
+                opened.append(url)
+
+        with mock.patch.object(A, "messagebox", FakeBox), \
+                mock.patch.object(A, "webbrowser", FakeBrowser):
+            rc = A.prompt_missing_ffmpeg()
+        self.assertEqual(rc, 2)
+        self.assertEqual(len(asked), 1)
+        self.assertIn(A.FFMPEG_DOWNLOAD_URL, asked[0])
+        self.assertEqual(opened, [])
+
+    def test_prompt_accepted_opens_download_page(self):
+        opened = []
+
+        class FakeBox:
+            @staticmethod
+            def askyesno(title, msg):
+                return True
+
+        class FakeBrowser:
+            @staticmethod
+            def open(url):
+                opened.append(url)
+
+        with mock.patch.object(A, "messagebox", FakeBox), \
+                mock.patch.object(A, "webbrowser", FakeBrowser):
+            rc = A.prompt_missing_ffmpeg()
+        self.assertEqual(rc, 2)
+        self.assertEqual(opened, [A.FFMPEG_DOWNLOAD_URL])
+
+    def test_prompt_survives_headless(self):
+        """没有图形界面时（askyesno 抛异常）只能静默返回，不能崩"""
+        class BoomBox:
+            @staticmethod
+            def askyesno(title, msg):
+                raise RuntimeError("no display")
+
+        with mock.patch.object(A, "messagebox", BoomBox):
+            self.assertEqual(A.prompt_missing_ffmpeg(), 2)
 
 
 class AbitrateValidationTest(unittest.TestCase):
