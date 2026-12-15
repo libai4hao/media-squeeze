@@ -144,6 +144,8 @@ python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加�
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
 
+`tests\test_gui.py` 用真控件跑队列逻辑（窗口 `withdraw` 不显示），不需要 ffmpeg，也不改仓库里的 `config.json`；建不出窗口的环境整个类自动 skip，CI 上（`windows-latest`）会真跑。
+
 `bench\bench.py` 与 `bench\validate.py` 优先用 `bench\clips` 里的真实样片（10 秒 1080p，`movie_jellyfish_1080p.mp4` / `anim_sintel_1080p.mp4`，被 `.gitignore` 挡在库外）；没有就自动回退到仓库自带的 `bench\samples\`（ffmpeg 合成、640×360）。这种情况下 `bench\bench.py` 把结果写成 `results_samples.csv`，不覆盖真实素材的 `results.csv`；`bench\validate.py` 只打印对比、不写 CSV。引擎与评测器：
 
 ```powershell
