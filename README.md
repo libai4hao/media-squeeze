@@ -96,6 +96,7 @@ app\MediaSqueeze.spec   打包配置，唯一一份
 app\selftest_queue.py   走完整 GUI 队列的端到端自测（带断言与退出码）
 tests\test_command.py   命令构造的离线单测（不需要 ffmpeg，不弹窗）
 tests\test_no_local_paths.py  脱敏扫描脚本自身的口径测试（误报/漏报两个方向）
+tests\test_gui.py        GUI 队列用例：拖放解析、增删去重、启停、关窗收尾（不需要 ffmpeg，不显示窗口）
 scripts\check_no_local_paths.py  脱敏扫描：源码按行、exe 按字节（含 UTF-16 字符串）
 scripts\smoke_exe.py    对打好的 exe 做 --selftest + 真压样片冒烟，退出码判成败
 bench\bench.py          压制基准矩阵，产出 bench\metrics\results.csv（用合成样片时写 results_samples.csv）
@@ -138,7 +139,7 @@ python scripts\smoke_exe.py                              # --selftest + 真压�
 ## 自测
 
 ```powershell
-python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：53 条，离线、不弹窗
+python -m unittest discover -s tests -v            # 单测：76 条（命令构造 / 脱敏口径 / GUI 队列），离线、不弹窗
 python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
@@ -154,7 +155,7 @@ python bench\bench.py
 python bench\stress.py     # 压力片段：暗场色带 / 胶片颗粒 / 快速横摇
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 53 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 76 条单测（含 GUI 队列用例）+ 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
 
 ## 已知边界
 
