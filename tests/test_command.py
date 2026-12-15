@@ -223,6 +223,19 @@ class CliTest(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("ffmpeg", buf.getvalue())
 
+    def test_missing_ffmpeg_error_carries_download_url(self):
+        """报错里要给出下载落点，否则用户只知道缺东西、不知道怎么补"""
+        self.assertIn(A.FFMPEG_DOWNLOAD_URL, A.ffmpeg_missing_text())
+        self.assertTrue(A.FFMPEG_DOWNLOAD_URL.startswith("https://"))
+
+    def test_missing_ffmpeg_text_lists_all_three_ways(self):
+        """三种放法都要提到，别只写一种"""
+        t = A.ffmpeg_missing_text()
+        self.assertIn("tools", t)
+        self.assertIn("FFMPEG_PATH", t)
+        self.assertIn("PATH", t)
+        self.assertIn("full", t)      # 得说清下 full 版，essentials 缺编码器
+
 
 class AbitrateValidationTest(unittest.TestCase):
     def test_arg_out_of_range_rejected(self):

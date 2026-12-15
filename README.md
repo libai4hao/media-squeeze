@@ -85,6 +85,8 @@ MediaSqueeze.exe --cli ".\in\movie.mkv" -p movie -q 58 -o ".\out\movie_min.mp4"
 
 需要 `libx265`、`libx264`、`hevc_amf`、`libwebp`、`libjxl`、`libopus`、`libmp3lame`。gyan.dev 的 full build 全部具备（MP3 预设依赖 `libmp3lame`，缺了会直接失败）。
 
+一个都没找到时，GUI 会弹窗列出这三种放法并给出去处（<https://www.gyan.dev/ffmpeg/builds/#release-builds>，取 `ffmpeg-release-full` 包），点「是」直接打开下载页；CLI 则把同一段说明和链接塞进 `error` 字段与退出码 2，方便脚本判读。
+
 ## 目录
 
 ```
@@ -128,15 +130,15 @@ python scripts\smoke_exe.py                              # --selftest + 真压�
 
 发版不用在本机打包，走 `Build` 流水线（`.github\workflows\build.yml`，Actions 页手动 Run workflow）：
 
-1. 勾选分支 `main`，`attach_tag` 留空 → 只产出单文件 exe 存成 artifact（保留 30 天），可先下载试用。
-2. 确认没问题后，把 `app\app.py` 的 `VERSION` 对齐要发的版本、打 tag 并建 Release；再跑一次，`attach_tag` 填 `v1.3` 这样的 tag → 流水线校验 `VERSION` 与 tag 一致（预发布后缀不参与比较，`v1.3-beta` 只比 `1.3`）、打包、脱敏扫描、冒烟，最后把 `MediaSqueeze.exe` 挂到该 Release（`--clobber` 覆盖旧资产）。
+1. 勾选分支 `main`，`attach_tag` 留空 → 只产出单文件 exe 与 `.sha256` 校验文件，存成 artifact（保留 30 天），可先下载试用。
+2. 确认没问题后，把 `app\app.py` 的 `VERSION` 对齐要发的版本、打 tag 并建 Release；再跑一次，`attach_tag` 填 `v1.3` 这样的 tag → 流水线校验 `VERSION` 与 tag 一致（预发布后缀不参与比较，`v1.3-beta` 只比 `1.3`）、打包、脱敏扫描、冒烟，最后把 `MediaSqueeze.exe` 和 `MediaSqueeze.exe.sha256` 一起挂到该 Release（`--clobber` 覆盖旧资产）。
 
-步骤摘要里会打印 exe 大小与 SHA256，发版说明直接抄。本机手工打包仍然可用，命令同上。
+步骤摘要里会打印 exe 大小与 SHA256，发版说明直接抄。`.sha256` 是 `sha256sum` 的标准两列格式（UTF-8 无 BOM、LF），Windows 上 `certutil -hashfile MediaSqueeze.exe SHA256` 对得上，Linux / macOS 上 `sha256sum -c MediaSqueeze.exe.sha256` 直接校验。本机手工打包仍然可用，命令同上。
 
 ## 自测
 
 ```powershell
-python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：48 条，离线、不弹窗
+python -m unittest discover -s tests -v            # 命令构造单测 + 脱敏扫描口径：50 条，离线、不弹窗
 python app\selftest_queue.py <素材> [预设] [画质]   # 端到端：添加→探测→压制→完成，退出码 0 才算过
 python app\app.py --selftest                       # 起窗后立即自检退出
 ```
@@ -152,7 +154,7 @@ python bench\bench.py
 python bench\stress.py     # 压力片段：暗场色带 / 胶片颗粒 / 快速横摇
 ```
 
-CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 48 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
+CI（`.github\workflows\ci.yml`）在 `windows-latest` 上跑 3.11 / 3.13：语法编译（排除 `.venv` / `build` / `dist`）+ 50 条单测 + 本机路径扫描 + 全部 `.ps1` 的语法解析；同一分支连推只保留最新一次运行。端到端压制与基准矩阵需要真 ffmpeg 和素材，留在本机跑；打包与发版走单独的 `build.yml`（手动触发）。
 
 ## 已知边界
 

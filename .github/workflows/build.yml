@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       attach_tag:
-        description: '把 exe 挂到这个 Release tag（如 v1.2）；留空只存 artifact'
+        description: '把 exe 与 .sha256 挂到这个 Release tag（如 v1.3）；留空只存 artifact'
         required: false
         default: ''
 
@@ -73,11 +73,20 @@ jobs:
           Write-Host $line
           # 步骤摘要里留一份，发版时直接抄进 Release note
           $line | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          # 校验文件跟 exe 一起发：sha256sum 标准格式、UTF-8 无 BOM、LF 换行，
+          # Linux/mac 上 `sha256sum -c MediaSqueeze.exe.sha256` 可直接用
+          [IO.File]::WriteAllText(
+            (Join-Path $PWD 'MediaSqueeze.exe.sha256'),
+            "$h  MediaSqueeze.exe`n",
+            (New-Object System.Text.UTF8Encoding($false)))
+          Get-Content MediaSqueeze.exe.sha256
 
       - uses: actions/upload-artifact@v4
         with:
           name: MediaSqueeze-exe
-          path: MediaSqueeze.exe
+          path: |
+            MediaSqueeze.exe
+            MediaSqueeze.exe.sha256
           if-no-files-found: error
           retention-days: 30
 
@@ -93,5 +102,5 @@ jobs:
             Write-Host "::error::Release $env:TAG 不存在，先在仓库里建好 Release（或改用不带 tag 的方式只存 artifact）"
             exit 1
           }
-          gh release upload $env:TAG MediaSqueeze.exe --clobber --repo $env:GITHUB_REPOSITORY
+          gh release upload $env:TAG MediaSqueeze.exe MediaSqueeze.exe.sha256 --clobber --repo $env:GITHUB_REPOSITORY
           gh release view $env:TAG --repo $env:GITHUB_REPOSITORY

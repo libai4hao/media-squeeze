@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+import webbrowser
 from tkinter import filedialog, messagebox, ttk
 
 try:
@@ -22,7 +23,7 @@ except Exception:
     HAS_DND = False
 
 APP_NAME = "轻压 MediaSqueeze"
-VERSION = "1.3"
+VERSION = "1.3.1"
 
 VIDEO_EXT = {".mp4", ".mkv", ".mov", ".avi", ".ts", ".m2ts", ".wmv", ".flv",
              ".webm", ".m4v", ".mpg", ".mpeg", ".mts", ".rmvb"}
@@ -58,6 +59,34 @@ def find_tool(name):
 
 FFMPEG = find_tool("ffmpeg")
 FFPROBE = find_tool("ffprobe")
+
+# 缺引擎时给的落地点。只放官网/构建页，不放任何镜像直链（版本会过期，链接一死更难查）
+FFMPEG_DOWNLOAD_URL = "https://www.gyan.dev/ffmpeg/builds/#release-builds"
+
+
+def ffmpeg_missing_text():
+    """缺 ffmpeg 时给用户看的说明：三种放法 + 该下哪个包。"""
+    return (
+        "缺少 ffmpeg / ffprobe。\n\n"
+        "本程序只是 ffmpeg 的外壳，引擎要自己准备。三种放法任选一种：\n"
+        "1. 把 ffmpeg.exe 与 ffprobe.exe 放进程序目录的 tools\\ 下（推荐，换机器跟着走）\n"
+        "2. 放程序目录下（与 exe 同级）\n"
+        "3. 设置环境变量 FFMPEG_PATH / FFPROBE_PATH 指向完整路径，或把 ffmpeg 的 bin 加进 PATH\n\n"
+        "下载：打开下面的页面，取「ffmpeg-release-full」那个包（full 版才带 libx265 / "
+        "libx264 / libopus / libmp3lame，essentials 版会缺编码器），解压后把 bin\\ 里的两个 exe 拿走。\n"
+        + FFMPEG_DOWNLOAD_URL
+    )
+
+
+def prompt_missing_ffmpeg():
+    """GUI 下弹说明并可选跳转下载页；返回退出码，便于 main() 直接返回。"""
+    try:
+        if messagebox.askyesno(APP_NAME, ffmpeg_missing_text() + "\n\n现在打开下载页？"):
+            webbrowser.open(FFMPEG_DOWNLOAD_URL)
+    except Exception:
+        # 没有图形界面（纯 CLI / 无桌面环境）时不该因为弹窗失败而崩
+        pass
+    return 2
 
 CFG_PATH = os.path.join(app_dir(), "config.json")
 
@@ -411,7 +440,9 @@ def run_cli(argv):
 
     if not FFMPEG:
         # 没有引擎时给脚本一个可判读的结果，别让它摊成 subprocess 的 TypeError
-        res = {"ok": False, "error": "找不到 ffmpeg：请放到程序目录 tools\\ 下，或设置 FFMPEG_PATH，或装进 PATH"}
+        res = {"ok": False,
+               "error": "找不到 ffmpeg：请放到程序目录 tools\\ 下，或设置 FFMPEG_PATH，或装进 PATH（下载："
+                        + FFMPEG_DOWNLOAD_URL + "）"}
         try:
             print(json.dumps(res, ensure_ascii=False, indent=2))
         except Exception:
@@ -906,7 +937,7 @@ class App:
             messagebox.showinfo(APP_NAME, "没有待压制的任务，先添加文件吧。")
             return
         if not FFMPEG:
-            messagebox.showerror(APP_NAME, "找不到 ffmpeg。\n请把 ffmpeg.exe 放到程序目录的 tools 下，或安装到 PATH。")
+            prompt_missing_ffmpeg()
             return
         self.cfg["quality"] = int(self.var_q.get())
         self.save_cfg()
@@ -1140,8 +1171,7 @@ def main():
     if sys.stdout is None:
         attach_console()          # 打包成 windowed exe 后，--selftest 也要能打印
     if not FFMPEG:
-        messagebox.showerror(APP_NAME, "未找到 ffmpeg，请放到 tools\\ffmpeg.exe 或加入 PATH。")
-        return 2
+        return prompt_missing_ffmpeg()
     root = TkinterDnD.Tk() if HAS_DND else tk.Tk()
     App(root)
     if "--selftest" in sys.argv:
