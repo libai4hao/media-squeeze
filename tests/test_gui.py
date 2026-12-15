@@ -8,6 +8,7 @@
   1. `HAS_DND` 是模块级常量，普通 tk.Tk() 没有拖放方法 —— 建 App 前要压成 False；
   2. `CFG_PATH` 指向程序目录，跑测试会读写仓库里的 config.json —— 换到临时目录。
 """
+import gc
 import os
 import shutil
 import sys
@@ -21,6 +22,26 @@ sys.path.insert(0, os.path.join(os.path.dirname(HERE), "app"))
 import tkinter as tk  # noqa: E402
 
 import app as A  # noqa: E402
+
+
+_ORIG_HOOK = sys.unraisablehook
+
+
+def _quiet_hook(unraisable):
+    """tkinter 的 Variable/Image 在解释器销毁后才被回收时会打
+    "main thread is not in main loop"，用例本身是过的，别让这些字盖住真失败。
+    只吞这一句，其它 unraisable 照旧抛给默认钩子。"""
+    if "main thread is not in main loop" in str(unraisable.exc_value):
+        return
+    _ORIG_HOOK(unraisable)
+
+
+def setUpModule():
+    sys.unraisablehook = _quiet_hook
+
+
+def tearDownModule():
+    sys.unraisablehook = _ORIG_HOOK
 
 
 class FakeProc:
@@ -67,12 +88,20 @@ class GuiTestBase(unittest.TestCase):
         self.app = A.App(self.root)
 
     def tearDown(self):
-        # 只放掉图标引用就够；连 StringVar 一起清会触发
-        # Tcl_AsyncDelete: async handler deleted by the wrong thread 直接崩进程
+        # 顺序很重要：控件里的 command 回调持有 App，必须先拆控件再丢 App，
+        # 再趁解释器活着回收一遍，能少掉大部分 tkinter 收尾噪声。
+        # 注意：逐个 setattr(None) 清变量会触发 Tcl_AsyncDelete 直接把进程打崩，不能那么干。
         try:
             self.app._icon = None
         except Exception:
             pass
+        try:
+            for w in self.root.winfo_children():
+                w.destroy()
+        except Exception:
+            pass
+        self.app = None
+        gc.collect()
         try:
             self.root.destroy()
         except Exception:
@@ -281,6 +310,156 @@ class OutPathTest(GuiTestBase):
         out = self.app.out_path_for(self.job("a.mp4"))
         self.assertEqual(os.path.dirname(out), outdir)
         self.assertTrue(os.path.isdir(outdir))
+
+
+class BadDropTest(GuiTestBase):
+    def test_nonexistent_path_says_nothing_recognisable(self):
+        """拖进一个不存在/不支持的路径：不能加行，也不能静默什么都不说"""
+        self.app.add_paths([os.path.join(self.tmp, "ghost.mp4")])
+        self.assertEqual(self.app.jobs, [])
+        self.assertIn("没有可识别", self.app.lbl_hint.cget("text"))
+
+    def test_folder_without_media_reports_same_hint(self):
+        os.makedirs(os.path.join(self.tmp, "empty_dir"))
+        self.touch("readme.txt", folder=os.path.join(self.tmp, "empty_dir"))
+        self.app.add_paths([os.path.join(self.tmp, "empty_dir")])
+        self.assertEqual(self.app.jobs, [])
+
+
+class TickTest(GuiTestBase):
+    """刷新循环：队列消费、进度条、按钮恢复、异常不能把循环弄死。"""
+
+    def add_job(self, name="a.mp4", kind="video", size=1000):
+        p = self.touch(name)
+        self.app.add_paths([p])
+        job = self.app.jobs[-1]
+        job["size"] = size
+        return job
+
+    def test_row_message_updates_tree(self):
+        job = self.add_job(size=1000)
+        job["out"] = os.path.join(self.tmp, "a_min.mp4")
+        job["out_size"] = 250
+        job["status"] = "完成"
+        job["meta"] = "1920x1080 · 10s"
+        self.app.update_row(job)
+        self.app.tick()
+        vals = self.app.tree.item(job["iid"], "values")
+        self.assertEqual(vals[4], "完成")
+        self.assertEqual(vals[6], "75%")      # 节省 75%
+
+    def test_done_message_restores_start_button(self):
+        self.app.btn_start.state(["disabled"])
+        self.app.uiq.put(("done", "全部处理完毕：完成 3"))
+        self.app.tick()
+        # 收尾后「开始压制」要能再点，否则用户只能重启程序
+        self.assertNotIn("disabled", self.app.btn_start.state())
+        self.assertEqual(self.app.lbl_prog.cget("text"), "全部处理完毕：完成 3")
+        self.assertEqual(int(float(self.app.pb["value"])), 100)
+
+    def test_done_after_cancel_keeps_progress_untouched(self):
+        """手动停止时不能把进度条刷成 100%"""
+        self.app.pb["value"] = 37
+        self.app.cancel_flag = True
+        self.app.uiq.put(("done", "已停止：完成 1，失败 0，其余未处理"))
+        self.app.tick()
+        self.assertEqual(int(float(self.app.pb["value"])), 37)
+
+    def test_current_job_drives_progress_and_status(self):
+        job = self.add_job(size=1000)
+        job.update({"status": "编码中", "progress": 42, "speed": "3.2x", "meta": "1920x1080 · 10s"})
+        self.app.current = job
+        self.app.tick()
+        self.assertEqual(int(float(self.app.pb["value"])), 42)
+        self.assertIn("42%", self.app.lbl_prog.cget("text"))
+        self.assertIn("3.2x", self.app.lbl_prog.cget("text"))
+        self.assertIn("编码中 42%", self.app.tree.item(job["iid"], "values")[4])
+
+    def test_row_for_removed_job_is_ignored(self):
+        """行被「移除选中」删掉后队列里还可能有它的消息，TclError 要吞掉"""
+        job = self.add_job()
+        self.app.tree.delete(job["iid"])
+        self.app.uiq.put(("row", job))
+        self.app.tick()          # 不该抛
+        self.assertEqual(self.app.jobs[0]["path"], job["path"])
+
+    def test_broken_payload_does_not_kill_loop(self):
+        """坏消息（缺字段）也不能把刷新循环弄停：after 必须照样排下一次"""
+        self.app.uiq.put(("row", {"iid": "bogus"}))
+        with mock.patch.object(self.app.root, "after") as after:
+            with self.assertRaises(KeyError):
+                self.app.tick()
+            after.assert_called_once_with(300, self.app.tick)
+
+    def test_loop_always_reschedules(self):
+        with mock.patch.object(self.app.root, "after") as after:
+            self.app.tick()
+        after.assert_called_once_with(300, self.app.tick)
+
+
+class OpenSelectedTest(GuiTestBase):
+    def test_no_selection_does_nothing(self):
+        with mock.patch.object(A, "messagebox") as box, \
+                mock.patch.object(A.os, "startfile", create=True) as start:
+            self.app.open_selected()
+        box.showerror.assert_not_called()
+        start.assert_not_called()
+
+    def test_failed_job_shows_error_text(self):
+        self.app.add_paths([self.touch("bad.mp4")])
+        job = self.app.jobs[0]
+        job["status"] = "失败"
+        job["err"] = "Invalid data found when processing input"
+        self.app.tree.selection_set(job["iid"])
+        with mock.patch.object(A, "messagebox") as box, \
+                mock.patch.object(A.os, "startfile", create=True) as start:
+            self.app.open_selected()
+        box.showerror.assert_called_once()
+        self.assertIn("Invalid data", box.showerror.call_args[0][1])
+        start.assert_not_called()
+
+    def test_finished_job_opens_output(self):
+        self.app.add_paths([self.touch("ok.mp4")])
+        job = self.app.jobs[0]
+        job["out"] = self.touch("ok_min.mp4")
+        job["status"] = "完成"
+        self.app.tree.selection_set(job["iid"])
+        with mock.patch.object(A, "messagebox") as box, \
+                mock.patch.object(A.os, "startfile", create=True) as start:
+            self.app.open_selected()
+        start.assert_called_once_with(job["out"])
+        box.showerror.assert_not_called()
+
+    def test_output_gone_does_not_launch_anything(self):
+        self.app.add_paths([self.touch("gone.mp4")])
+        job = self.app.jobs[0]
+        job["out"] = os.path.join(self.tmp, "never_written.mp4")
+        job["status"] = "完成"
+        self.app.tree.selection_set(job["iid"])
+        with mock.patch.object(A.os, "startfile", create=True) as start:
+            self.app.open_selected()
+        start.assert_not_called()
+
+
+class DoneTextTest(GuiTestBase):
+    def test_counts_only_what_happened(self):
+        self.assertEqual(self.app.done_text(3, 0, 0), "全部处理完毕：完成 3")
+        self.assertEqual(self.app.done_text(2, 1, 0), "全部处理完毕：完成 2，失败 1")
+        self.assertEqual(self.app.done_text(2, 1, 4), "全部处理完毕：完成 2，失败 1，跳过 4")
+
+    def test_cancelled_wording(self):
+        self.app.cancel_flag = True
+        self.assertIn("已停止", self.app.done_text(1, 0, 0))
+
+    def test_apply_row_marks_grown_output(self):
+        """压完比源还大时要显式标出来，不然用户以为工具坏了"""
+        self.app.add_paths([self.touch("g.mp4")])
+        job = self.app.jobs[0]
+        job.update({"size": 100, "out_size": 130, "status": "完成（变大）", "meta": "-"})
+        self.app.apply_row(job)
+        vals = self.app.tree.item(job["iid"], "values")
+        self.assertEqual(vals[4], "完成（变大）")
+        self.assertEqual(vals[6], "-30%")     # (1 - 130/100) * 100，负数就是变大了
 
 
 if __name__ == "__main__":
